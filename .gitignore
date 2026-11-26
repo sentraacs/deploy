@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+backups/
+*.tar.gz
+*.dump
+*.archive
+relay/*.conf
+relay/*.key
+*.key
+*.pem
+*.log
+.DS_Store
+Thumbs.db

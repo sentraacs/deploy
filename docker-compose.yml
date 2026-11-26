@@ -1,0 +1,400 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+networks:
+  sentra_edge:
+    driver: bridge
+  sentra_internal:
+    driver: bridge
+    internal: true
+  sentra_acs_access:
+    driver: bridge
+
+volumes:
+  pg_data:
+  mongo_data:
+  genieacs_ext:
+  backup_data:
+  waha_sessions:
+  caddy_data:
+  caddy_config:
+  wg_data:
+  ovpn_data:
+
+services:
+  # ----------------------------------------------------------------------------
+  # Databases (Strictly Internal — Zero Host Ports)
+  # ----------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: sentraacs-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sentraacs}
+      POSTGRES_USER: ${POSTGRES_USER:-sentraacs}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentraacs_pg_pass}
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-freeradius}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:-sentraacs_rad_pass}
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/01-init-sentraacs.sh:ro
+      - ./migrations:/migrations:ro
+    networks:
+      - sentra_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentraacs} -d ${POSTGRES_DB:-sentraacs}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  mongodb:
+    image: mongo:7
+    container_name: sentraacs-mongodb
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *default-logging
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - sentra_internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ------------------------------------------------------------------------------
+  # GenieACS TR-069 Engine (Isolated Services, Unmodified AGPL-3.0 Boundary)
+  # ------------------------------------------------------------------------------
+  genieacs-cwmp:
+    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
+    container_name: sentraacs-genieacs-cwmp
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    command: ["genieacs-cwmp"]
+    environment:
+      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
+      GENIEACS_CWMP_INTERFACE: 0.0.0.0
+      GENIEACS_CWMP_PORT: 7547
+      GENIEACS_EXT_DIR: /opt/genieacs/ext
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - genieacs_ext:/opt/genieacs/ext
+    ports:
+      - "${GENIEACS_CWMP_BIND_IP:-127.0.0.1}:7547:7547"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - sentra_internal
+      - sentra_acs_access
+
+  genieacs-nbi:
+    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
+    container_name: sentraacs-genieacs-nbi
+    restart: unless-stopped
+    mem_limit: 384m
+    logging: *default-logging
+    command: ["genieacs-nbi"]
+    environment:
+      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
+      GENIEACS_NBI_INTERFACE: 0.0.0.0
+      GENIEACS_NBI_PORT: 7557
+      GENIEACS_EXT_DIR: /opt/genieacs/ext
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - genieacs_ext:/opt/genieacs/ext
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - sentra_internal
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:7557/devices?limit=1', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  genieacs-fs:
+    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
+    container_name: sentraacs-genieacs-fs
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    command: ["genieacs-fs"]
+    environment:
+      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
+      GENIEACS_FS_INTERFACE: 0.0.0.0
+      GENIEACS_FS_PORT: 7567
+      GENIEACS_EXT_DIR: /opt/genieacs/ext
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - genieacs_ext:/opt/genieacs/ext
+    ports:
+      - "${GENIEACS_FS_BIND_IP:-127.0.0.1}:7567:7567"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - sentra_internal
+      - sentra_acs_access
+
+  # ------------------------------------------------------------------------------
+  # FreeRADIUS (Independent Fault-Isolated Container — Profile: radius)
+  # ------------------------------------------------------------------------------
+  freeradius:
+    profiles: ["radius"]
+    image: ghcr.io/sentraacs/freeradius:3.2
+    container_name: sentraacs-freeradius
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-sentraacs}
+      RADIUS_DB_USER: ${RADIUS_DB_USER:-freeradius}
+      RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:-sentraacs_rad_pass}
+      RADIUS_DEFAULT_SECRET: ${RADIUS_DEFAULT_SECRET:-sentraacs_radius_secret}
+      TZ: ${TZ:-Asia/Jakarta}
+    ports:
+      - "${RADIUS_BIND_IP:-127.0.0.1}:1812:1812/udp"
+      - "${RADIUS_BIND_IP:-127.0.0.1}:1813:1813/udp"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - sentra_internal
+      - sentra_acs_access
+
+  # ----------------------------------------------------------------------------
+  # WhatsApp HTTP API (WAHA NOWEB — Built-in Container, Zero Host Ports)
+  # ----------------------------------------------------------------------------
+  waha:
+    image: ${WAHA_IMAGE:-devlikeapro/waha:noweb}
+    container_name: sentraacs-waha
+    restart: unless-stopped
+    mem_limit: 384m
+    logging: *default-logging
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: ${WAHA_ENGINE:-NOWEB}
+      WHATSAPP_API_KEY: ${WAHA_API_KEY:-sentraacs_waha_internal_key}
+      WHATSAPP_START_SESSION: ${WAHA_SESSION:-default}
+      WAHA_PRINT_QR: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+      WAHA_DASHBOARD_ENABLED: "false"
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - waha_sessions:/app/.sessions
+    networks:
+      - sentra_internal
+      - sentra_edge
+
+  # ----------------------------------------------------------------------------
+  # Restricted Docker Socket Proxy (Option A — Least-Privilege Engine Monitor)
+  # ----------------------------------------------------------------------------
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: sentraacs-docker-proxy
+    restart: unless-stopped
+    mem_limit: 32m
+    logging: *default-logging
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+      IMAGES: 1
+      NETWORKS: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      PING: 1
+      VERSION: 1
+      EXEC: 0
+      AUTH: 0
+      SECRETS: 0
+      SWARM: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sentra_internal
+
+  # ------------------------------------------------------------------------------
+  # SentraACS Core Application (Single Go Binary + Embedded React SPA)
+  # ------------------------------------------------------------------------------
+  sentraacs-app:
+    image: ghcr.io/sentraacs/app:${SENTRAACS_VERSION:-latest}
+    container_name: sentraacs-app
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    environment:
+      APP_NAME: ${APP_NAME:-SentraACS}
+      APP_ENV: ${APP_ENV:-production}
+      APP_PORT: ${APP_PORT:-8080}
+      DEFAULT_THEME: ${DEFAULT_THEME:-sentra-clean}
+      TZ: ${TZ:-Asia/Jakarta}
+      JWT_SECRET: ${JWT_SECRET:-change_me_to_long_random_jwt_secret_at_least_32_chars}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_32_byte_aes_encryption_key_here}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@sentraacs.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      ADMIN_NAME: ${ADMIN_NAME:-Superadmin}
+      DATABASE_URL: postgres://${POSTGRES_USER:-sentraacs}:${POSTGRES_PASSWORD:-sentraacs_pg_pass}@postgres:5432/${POSTGRES_DB:-sentraacs}?sslmode=disable
+      MONGO_URI: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
+      GENIEACS_NBI_URL: ${GENIEACS_NBI_URL:-http://genieacs-nbi:7557}
+      BACKUP_DIR: ${BACKUP_DIR:-/var/lib/sentraacs/backups}
+      BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT:-7}
+      BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
+      LICENSE_MODE: ${LICENSE_MODE:-dev}
+      LICENSE_SERVER_URL: ${LICENSE_SERVER_URL:-}
+      WAHA_INTERNAL_URL: ${WAHA_INTERNAL_URL:-http://waha:3000}
+      WAHA_API_KEY: ${WAHA_API_KEY:-sentraacs_waha_internal_key}
+      WAHA_SESSION: ${WAHA_SESSION:-default}
+      DOCKER_PROXY_URL: ${DOCKER_PROXY_URL:-http://docker-proxy:2375}
+    volumes:
+      - backup_data:/var/lib/sentraacs/backups
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      genieacs-nbi:
+        condition: service_healthy
+    networks:
+      - sentra_internal
+      - sentra_edge
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ------------------------------------------------------------------------------
+  # Edge Ingress Profiles (Choose 1 Mode: public-vps / local-lan / local-cloudflare / local-relay)
+  # ------------------------------------------------------------------------------
+  caddy:
+    profiles: ["public-vps", "local-lan"]
+    image: caddy:2-alpine
+    container_name: sentraacs-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-:80}
+      TZ: ${TZ:-Asia/Jakarta}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      sentraacs-app:
+        condition: service_healthy
+    networks:
+      - sentra_edge
+
+  cloudflared:
+    profiles: ["local-cloudflare"]
+    image: cloudflare/cloudflared:latest
+    container_name: sentraacs-cloudflared
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *default-logging
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      sentraacs-app:
+        condition: service_healthy
+    networks:
+      - sentra_edge
+
+  relay-wg:
+    profiles: ["local-relay"]
+    image: lscr.io/linuxserver/wireguard:latest
+    container_name: sentraacs-relay-wg
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *default-logging
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: ${TZ:-Asia/Jakarta}
+    volumes:
+      - ${RELAY_WG_CONFIG:-./relay/wg0.conf}:/config/wg_confs/wg0.conf:ro
+    depends_on:
+      sentraacs-app:
+        condition: service_healthy
+    networks:
+      - sentra_edge
+
+  # ------------------------------------------------------------------------------
+  # Optional MikroTik VPN Tunnel Engines (WireGuard ROS7 & OpenVPN ROS6 — Profile: vpn)
+  # ------------------------------------------------------------------------------
+  wireguard:
+    profiles: ["vpn"]
+    image: lscr.io/linuxserver/wireguard:latest
+    container_name: sentraacs-wireguard
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *default-logging
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      PUID: 1000
+      PGID: 1000
+      TZ: ${TZ:-Asia/Jakarta}
+      SERVERURL: ${APP_DOMAIN:-auto}
+      SERVERPORT: 51820
+      PEERS: ${WG_PEERS:-10}
+      INTERNAL_SUBNET: ${WG_SUBNET:-10.13.13.0}
+    ports:
+      - "51820:51820/udp"
+    volumes:
+      - wg_data:/config
+    networks:
+      - sentra_internal
+      - sentra_edge
+
+  openvpn:
+    profiles: ["vpn"]
+    image: kylemanna/openvpn:latest
+    container_name: sentraacs-openvpn
+    restart: unless-stopped
+    mem_limit: 96m
+    logging: *default-logging
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "1194:1194/tcp"
+    volumes:
+      - ovpn_data:/etc/openvpn
+    networks:
+      - sentra_internal
+      - sentra_edge
