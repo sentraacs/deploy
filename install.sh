@@ -2,28 +2,57 @@
 set -euo pipefail
 
 # ==============================================================================
-# SentraACS Public Stack Installer (Prebuilt GHCR Images)
-# Supports: public-vps, local-lan, local-cloudflare, local-relay
+# SentraACS Public Interactive Installer (https://github.com/sentraacs/deploy)
+# Pulls pre-built images from ghcr.io/sentraacs/* (zero private source code)
+# Supports: STB / Mini PC Local LAN (1GB Lite & 2GB+ Full), Public VPS,
+#           Cloudflare Tunnel, WireGuard Relay
 # ==============================================================================
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${ROOT_DIR}/.env"
 EXAMPLE_FILE="${ROOT_DIR}/.env.example"
 
-echo "============================================================"
-echo "  SentraACS Platform Installer (GenieACS 1.2.16 + FreeRADIUS)"
-echo "============================================================"
-
-if ! command -v docker >/dev/null 2>&1; then
-  echo "[ERROR] Docker belum terpasang. Instal terlebih dahulu:"
-  echo "  curl -fsSL https://get.docker.com | sh"
-  exit 1
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  RED='\033[1;31m'
+  GREEN='\033[1;32m'
+  YELLOW='\033[1;33m'
+  BLUE='\033[1;34m'
+  MAGENTA='\033[1;35m'
+  CYAN='\033[1;36m'
+  WHITE='\033[1;37m'
+  DIM='\033[0;90m'
+  NC='\033[0m'
+else
+  RED='' GREEN='' YELLOW='' BLUE='' MAGENTA='' CYAN='' WHITE='' DIM='' NC=''
 fi
 
-if ! docker compose version >/dev/null 2>&1; then
-  echo "[ERROR] Docker Compose v2 plugin tidak ditemukan. Pasang paket docker-compose-plugin."
-  exit 1
-fi
+run_with_spinner() {
+  local label="$1"
+  shift
+  local tmp_log
+  tmp_log="$(mktemp)"
+  "$@" >"${tmp_log}" 2>&1 &
+  local pid=$!
+  local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+  local i=0
+  tput civis 2>/dev/null || true
+  while kill -0 "${pid}" 2>/dev/null; do
+    printf "\r  ${CYAN}%s${NC} %s" "${frames[$((i % ${#frames[@]}))]}" "${label}"
+    i=$((i + 1))
+    sleep 0.1
+  done
+  wait "${pid}"
+  local rc=$?
+  tput cnorm 2>/dev/null || true
+  if [[ ${rc} -eq 0 ]]; then
+    printf "\r  ${GREEN}[OK]${NC} %s\n" "${label}"
+  else
+    printf "\r  ${RED}[GAGAL]${NC} %s\n" "${label}"
+    tail -n 30 "${tmp_log}" || true
+  fi
+  rm -f "${tmp_log}"
+  return ${rc}
+}
 
 gen_secret() {
   if command -v openssl >/dev/null 2>&1; then
@@ -33,92 +62,358 @@ gen_secret() {
   fi
 }
 
-if [[ ! -f "${ENV_FILE}" ]]; then
-  cp "${EXAMPLE_FILE}" "${ENV_FILE}"
-  echo "[INFO] Membuat ${ENV_FILE} dengan secret acak yang aman..."
+set_env_val() {
+  local key="$1"
+  local val="$2"
+  if grep -qE "^${key}=" "${ENV_FILE}"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "${ENV_FILE}"
+  else
+    echo "${key}=${val}" >> "${ENV_FILE}"
+  fi
+}
 
-  JWT_RAND="$(gen_secret)"
-  AES_RAND="$(gen_secret)"
-  PG_RAND="$(gen_secret | cut -c1-24)"
-  RAD_RAND="$(gen_secret | cut -c1-24)"
-  EXT_RAND="$(gen_secret | cut -c1-24)"
-  RAD_SEC_RAND="$(gen_secret | cut -c1-24)"
-  WAHA_RAND="$(gen_secret | cut -c1-24)"
+detect_lan_ip() {
+  local ip
+  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
+  if [[ -z "${ip}" ]]; then
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  fi
+  echo "${ip:-127.0.0.1}"
+}
 
-  sed -i \
-    -e "s|^DEFAULT_THEME=.*|DEFAULT_THEME=dropx-admin|" \
-    -e "s|^JWT_SECRET=.*|JWT_SECRET=${JWT_RAND}|" \
-    -e "s|^ENCRYPTION_KEY=.*|ENCRYPTION_KEY=${AES_RAND}|" \
-    -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${PG_RAND}|" \
-    -e "s|^RADIUS_DB_PASSWORD=.*|RADIUS_DB_PASSWORD=${RAD_RAND}|" \
-    -e "s|^GENIEACS_EXT_SECRET=.*|GENIEACS_EXT_SECRET=${EXT_RAND}|" \
-    -e "s|^RADIUS_DEFAULT_SECRET=.*|RADIUS_DEFAULT_SECRET=${RAD_SEC_RAND}|" \
-    -e "s|^WAHA_API_KEY=.*|WAHA_API_KEY=${WAHA_RAND}|" \
-    "${ENV_FILE}"
+check_port_free() {
+  local port="$1"
+  local proto="$2"
+  if command -v ss >/dev/null 2>&1; then
+    if [[ "${proto}" == "udp" ]]; then
+      ! ss -lun | grep -qE ":${port}\b"
+    else
+      ! ss -ltn | grep -qE ":${port}\b"
+    fi
+  else
+    return 0
+  fi
+}
 
-  chmod 600 "${ENV_FILE}"
-  echo "[OK] File .env baru berhasil dikonfigurasi."
+clear 2>/dev/null || true
+echo -e "${CYAN}====================================================================${NC}"
+echo -e "${WHITE}  SentraACS Platform Installer (Billing + FreeRADIUS + GenieACS)${NC}"
+echo -e "${CYAN}====================================================================${NC}"
+echo ""
+echo -e "${YELLOW}[PERSIAPAN SEBELUM MULAI]${NC}"
+echo "  Pastikan perangkat Anda sudah memenuhi syarat berikut:"
+echo "  1. OS Linux (Ubuntu 22.04/24.04 atau Debian 12) dengan akses root/sudo."
+echo "  2. RAM minimal 1 GB (Mode Ringan Hotspot) atau >= 2 GB (Versi Full)."
+echo "  3. Perangkat terhubung internet outbound (untuk download image & update)."
+echo "  4. Untuk mode Lokal LAN: disarankan IP LAN sudah statis (DHCP Static Lease)."
+echo ""
+read -r -p "$(echo -e "${DIM}Tekan [Enter] untuk memeriksa kesiapan sistem...${NC}")" _
+
+echo ""
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "${WHITE}[1/5] PEMERIKSAAN SISTEM & DETEKSI HARDWARE${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+
+OS_NAME="Linux"
+if [[ -f /etc/os-release ]]; then
+  OS_NAME="$(. /etc/os-release && echo "${PRETTY_NAME:-Linux}")"
+fi
+RAM_MB="$(awk '/MemTotal/ {printf "%.0f", $2/1024}' /proc/meminfo 2>/dev/null || echo 1024)"
+SWAP_MB="$(awk '/SwapTotal/ {printf "%.0f", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)"
+CPU_CORES="$(nproc 2>/dev/null || echo 1)"
+DISK_FREE_GB="$(df -BG "${ROOT_DIR}" | awk 'NR==2 {gsub(/G/,"",$4); print $4}' || echo 20)"
+
+echo -e "  ${GREEN}[OK]${NC} OS terdeteksi       : ${WHITE}${OS_NAME}${NC}"
+echo -e "  ${GREEN}[OK]${NC} CPU & RAM           : ${WHITE}${CPU_CORES} Core | ${RAM_MB} MB RAM | ${SWAP_MB} MB Swap${NC}"
+echo -e "  ${GREEN}[OK]${NC} Ruang disk kosong   : ${WHITE}${DISK_FREE_GB} GB${NC}"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo -e "  ${YELLOW}[WARN]${NC} Docker belum terpasang."
+  read -r -p "  Pasang Docker otomatis sekarang? [Y/n]: " INST_DOCKER
+  INST_DOCKER="${INST_DOCKER:-Y}"
+  if [[ "${INST_DOCKER,,}" == "y" ]]; then
+    run_with_spinner "Mengunduh dan memasang Docker Engine..." bash -c "curl -fsSL https://get.docker.com | sh"
+    systemctl enable --now docker 2>/dev/null || true
+  else
+    echo -e "${RED}[ERROR] Docker wajib terpasang. Jalankan: curl -fsSL https://get.docker.com | sh${NC}"
+    exit 1
+  fi
 else
-  echo "[INFO] Menggunakan konfigurasi ${ENV_FILE} yang sudah ada."
+  echo -e "  ${GREEN}[OK]${NC} Docker              : ${WHITE}$(docker --version | cut -d',' -f1)${NC}"
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  echo -e "${RED}[ERROR] Docker Compose v2 plugin tidak ditemukan. Pasang paket docker-compose-plugin.${NC}"
+  exit 1
+fi
+
+for check_spec in "80:tcp:Dashboard Web" "1812:udp:FreeRADIUS Auth" "1813:udp:FreeRADIUS Acct" "8080:tcp:API Internal"; do
+  IFS=':' read -r pnum pproto pdesc <<< "${check_spec}"
+  if check_port_free "${pnum}" "${pproto}"; then
+    echo -e "  ${GREEN}[OK]${NC} Port ${pnum}/${pproto}        : Kosong (${pdesc})"
+  else
+    echo -e "  ${YELLOW}[WARN]${NC} Port ${pnum}/${pproto}      : Sudah dipakai proses lain (${pdesc})"
+  fi
+done
+
+echo ""
+RECOMMENDED_TIER="full"
+if [[ "${RAM_MB}" -lt 1800 ]]; then
+  RECOMMENDED_TIER="lite"
+  echo -e "${YELLOW}  [REKOMENDASI HARDWARE — MODE RINGAN (RAM < 2 GB)]${NC}"
+  echo -e "  RAM terdeteksi ${WHITE}${RAM_MB} MB${NC}. Agar STB/Mini PC tetap stabil dan tidak hang:"
+  echo -e "   ${GREEN}+ Aktif     :${NC} Billing, Voucher Hotspot, Pelanggan, FreeRADIUS, Laporan Keuangan"
+  echo -e "   ${RED}- Nonaktif  :${NC} GenieACS TR-069 (MongoDB), WhatsApp Gateway (WAHA), VPN Server"
+  if [[ "${SWAP_MB}" -lt 1024 && "${EUID}" -eq 0 && ! -f /swapfile ]]; then
+    echo ""
+    read -r -p "$(echo -e "${YELLOW}  Buat Swap 2 GB otomatis agar sistem lebih lega? [Y/n]: ${NC}")" MK_SWAP
+    MK_SWAP="${MK_SWAP:-Y}"
+    if [[ "${MK_SWAP,,}" == "y" ]]; then
+      run_with_spinner "Membuat /swapfile 2 GB..." bash -c "fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048; chmod 600 /swapfile; mkswap /swapfile; swapon /swapfile; grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab"
+    fi
+  fi
+else
+  echo -e "${GREEN}  [REKOMENDASI HARDWARE — VERSI FULL (RAM >= 2 GB)]${NC}"
+  echo -e "  RAM terdeteksi ${WHITE}${RAM_MB} MB${NC}. Perangkat siap menjalankan ${WHITE}Versi Full${NC}"
+  echo -e "  (Billing + FreeRADIUS + GenieACS TR-069 + WhatsApp WAHA + VPN)."
 fi
 
 echo ""
-echo "Pilih mode deployment:"
-echo "  1) VPS Public + Caddy HTTP/HTTPS  (profile: public-vps)"
-echo "  2) Server Lokal LAN               (profile: local-lan)"
-echo "  3) Server Lokal Cloudflare Tunnel (profile: local-cloudflare)"
-echo "  4) Server Lokal WireGuard Relay   (profile: local-relay)"
-read -r -p "Masukkan pilihan [1-4] (default 1): " MODE_CHOICE
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "${WHITE}[2/5] PILIH MODE DEPLOYMENT & PAKET LAYANAN${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo "  1) STB / Mini PC / Server Lokal LAN (Hotspot & Billing Lokal) [Default]"
+echo "  2) VPS Public + SSL HTTPS (Butuh Domain Public)"
+echo "  3) Server Lokal + Cloudflare Tunnel (Akses Luar tanpa IP Public)"
+echo "  4) Server Lokal + WireGuard Relay"
+read -r -p "Masukkan pilihan [1-4] (default: 1): " MODE_CHOICE
 MODE_CHOICE="${MODE_CHOICE:-1}"
 
+if [[ "${RECOMMENDED_TIER}" == "lite" ]]; then
+  echo ""
+  echo "Pilih Paket Layanan:"
+  echo "  1) Mode Ringan 1 GB (Billing + Voucher Hotspot + FreeRADIUS) [Direkomendasikan]"
+  echo "  2) Mode Full (Paksa aktifkan TR-069 + WAHA - berisiko lambat/OOM)"
+  read -r -p "Masukkan pilihan [1-2] (default: 1): " TIER_CHOICE
+  TIER_CHOICE="${TIER_CHOICE:-1}"
+else
+  echo ""
+  echo "Pilih Paket Layanan:"
+  echo "  1) Mode Full (Billing + FreeRADIUS + TR-069 GenieACS + WAHA) [Direkomendasikan]"
+  echo "  2) Mode Ringan (Billing + Voucher Hotspot + FreeRADIUS saja)"
+  read -r -p "Masukkan pilihan [1-2] (default: 1): " TIER_CHOICE
+  TIER_CHOICE="${TIER_CHOICE:-1}"
+fi
+
+if [[ ( "${RECOMMENDED_TIER}" == "lite" && "${TIER_CHOICE}" == "1" ) || ( "${RECOMMENDED_TIER}" == "full" && "${TIER_CHOICE}" == "2" ) ]]; then
+  INSTALL_TIER="lite"
+else
+  INSTALL_TIER="full"
+fi
+
+if [[ ! -f "${ENV_FILE}" ]]; then
+  if [[ ! -f "${EXAMPLE_FILE}" ]]; then
+    echo -e "${RED}[ERROR] File ${EXAMPLE_FILE} tidak ditemukan.${NC}"
+    exit 1
+  fi
+  cp "${EXAMPLE_FILE}" "${ENV_FILE}"
+  set_env_val "DEFAULT_THEME" "sentra-clean"
+  set_env_val "JWT_SECRET" "$(gen_secret)"
+  set_env_val "ENCRYPTION_KEY" "$(gen_secret)"
+  set_env_val "POSTGRES_PASSWORD" "$(gen_secret | cut -c1-24)"
+  set_env_val "RADIUS_DB_PASSWORD" "$(gen_secret | cut -c1-24)"
+  set_env_val "GENIEACS_EXT_SECRET" "$(gen_secret | cut -c1-24)"
+  set_env_val "WAHA_API_KEY" "$(gen_secret | cut -c1-24)"
+  chmod 600 "${ENV_FILE}"
+fi
+
+echo ""
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "${WHITE}[3/5] KONFIGURASI IDENTITAS & AKUN SUPERADMIN${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+read -r -p "  Nama Usaha / ISP (APP_NAME) [SentraACS]: " IN_APP_NAME
+IN_APP_NAME="${IN_APP_NAME:-SentraACS}"
+read -r -p "  Timezone (TZ) [Asia/Jakarta]: " IN_TZ
+IN_TZ="${IN_TZ:-Asia/Jakarta}"
+read -r -p "  Username Superadmin [admin]: " IN_ADMIN_USER
+IN_ADMIN_USER="${IN_ADMIN_USER:-admin}"
+read -r -p "  Nama Tampilan Admin [Superadmin]: " IN_ADMIN_NAME
+IN_ADMIN_NAME="${IN_ADMIN_NAME:-Superadmin}"
+read -r -p "  Email Admin [admin@local.lan]: " IN_ADMIN_EMAIL
+IN_ADMIN_EMAIL="${IN_ADMIN_EMAIL:-admin@local.lan}"
+read -r -s -p "  Password Admin (kosongkan untuk acak aman): " IN_ADMIN_PASS
+echo ""
+if [[ -z "${IN_ADMIN_PASS}" ]]; then
+  IN_ADMIN_PASS="$(gen_secret | cut -c1-12)"
+  echo -e "  ${GREEN}[OK]${NC} Password acak dibuat: ${YELLOW}${IN_ADMIN_PASS}${NC}"
+fi
+
+set_env_val "APP_NAME" "${IN_APP_NAME}"
+set_env_val "TZ" "${IN_TZ}"
+set_env_val "ADMIN_USERNAME" "${IN_ADMIN_USER}"
+set_env_val "ADMIN_NAME" "${IN_ADMIN_NAME}"
+set_env_val "ADMIN_EMAIL" "${IN_ADMIN_EMAIL}"
+set_env_val "ADMIN_PASSWORD" "${IN_ADMIN_PASS}"
+set_env_val "INSTALL_TIER" "${INSTALL_TIER}"
+
+echo ""
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "${WHITE}[4/5] KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & FIREWALL${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+
+LAN_IP="$(detect_lan_ip)"
 case "${MODE_CHOICE}" in
   1)
-    PROFILE="public-vps"
-    read -r -p "Domain aplikasi (kosongkan atau ':80' jika akses via IP): " DOMAIN_VAL
-    if [[ -n "${DOMAIN_VAL}" ]]; then
-      sed -i "s|^APP_DOMAIN=.*|APP_DOMAIN=${DOMAIN_VAL}|" "${ENV_FILE}"
+    DEPLOY_PROFILE="local-lan"
+    set_env_val "APP_DOMAIN" ":80"
+    set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    echo -e "  IP LAN terdeteksi: ${WHITE}${LAN_IP}${NC}"
+    read -r -p "  Gunakan IP LAN ${LAN_IP} untuk panduan setting MikroTik? [Y/n]: " USE_LAN
+    USE_LAN="${USE_LAN:-Y}"
+    if [[ "${USE_LAN,,}" != "y" ]]; then
+      read -r -p "  Masukkan IP LAN server Anda: " LAN_IP
     fi
     ;;
   2)
-    PROFILE="local-lan"
+    DEPLOY_PROFILE="public-vps"
+    read -r -p "  Domain aplikasi (mis. panel.ispanda.com atau ':80' via IP): " DOMAIN_VAL
+    DOMAIN_VAL="${DOMAIN_VAL:-:80}"
+    set_env_val "APP_DOMAIN" "${DOMAIN_VAL}"
+    set_env_val "RADIUS_BIND_IP" "0.0.0.0"
     ;;
   3)
-    PROFILE="local-cloudflare"
-    CURRENT_CF="$(grep -E '^CLOUDFLARE_TUNNEL_TOKEN=' "${ENV_FILE}" | cut -d'=' -f2- || true)"
-    if [[ -z "${CURRENT_CF}" ]]; then
-      read -r -p "Masukkan CLOUDFLARE_TUNNEL_TOKEN: " CF_TOKEN
-      if [[ -n "${CF_TOKEN}" ]]; then
-        sed -i "s|^CLOUDFLARE_TUNNEL_TOKEN=.*|CLOUDFLARE_TUNNEL_TOKEN=${CF_TOKEN}|" "${ENV_FILE}"
-      fi
-    fi
+    DEPLOY_PROFILE="local-cloudflare"
+    set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    read -r -p "  Masukkan CLOUDFLARE_TUNNEL_TOKEN: " CF_TOKEN
+    [[ -n "${CF_TOKEN}" ]] && set_env_val "CLOUDFLARE_TUNNEL_TOKEN" "${CF_TOKEN}"
     ;;
   4)
-    PROFILE="local-relay"
+    DEPLOY_PROFILE="local-relay"
+    set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    if [[ ! -f "${ROOT_DIR}/relay/wg0.conf" ]]; then
+      echo -e "  ${YELLOW}[WARN]${NC} Letakkan konfigurasi WireGuard di ${ROOT_DIR}/relay/wg0.conf"
+    fi
     ;;
   *)
-    echo "[ERROR] Pilihan tidak valid."
+    echo -e "${RED}[ERROR] Pilihan mode tidak valid.${NC}"
     exit 1
     ;;
 esac
 
-echo ""
-echo "[INFO] Mengunduh image & menjalankan stack SentraACS (profile: ${PROFILE}, radius)..."
-cd "${ROOT_DIR}"
-docker compose --env-file "${ENV_FILE}" --profile "${PROFILE}" --profile radius pull
-docker compose --env-file "${ENV_FILE}" --profile "${PROFILE}" --profile radius up -d
+read -r -p "  RADIUS Secret untuk MikroTik (kosongkan untuk acak aman): " IN_RAD_SEC
+if [[ -z "${IN_RAD_SEC}" ]]; then
+  IN_RAD_SEC="$(gen_secret | cut -c1-16)"
+fi
+set_env_val "RADIUS_DEFAULT_SECRET" "${IN_RAD_SEC}"
 
-echo "[INFO] Menunggu sentraacs-app sehat..."
-for i in $(seq 1 40); do
-  if docker exec sentraacs-app curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
-    echo ""
-    echo "============================================================"
-    echo "  SentraACS berhasil dijalankan!"
-    echo "  Profil aktif : ${PROFILE} + radius"
-    echo "  Konfigurasi  : ${ENV_FILE}"
-    echo "============================================================"
-    exit 0
+EXTRA_PROFILES="radius"
+if [[ "${INSTALL_TIER}" == "full" ]]; then
+  read -r -p "  Aktifkan GenieACS TR-069 (MongoDB + port 7547)? [Y/n]: " EN_TR
+  EN_TR="${EN_TR:-Y}"
+  if [[ "${EN_TR,,}" == "y" ]]; then
+    EXTRA_PROFILES="${EXTRA_PROFILES},tr069"
+    read -r -p "  Buka port TR-069 CWMP (7547) ke jaringan LAN/Public? [Y/n]: " OPEN_CWMP
+    OPEN_CWMP="${OPEN_CWMP:-Y}"
+    if [[ "${OPEN_CWMP,,}" == "y" ]]; then
+      set_env_val "GENIEACS_CWMP_BIND_IP" "0.0.0.0"
+      set_env_val "GENIEACS_FS_BIND_IP" "0.0.0.0"
+    fi
+  fi
+  read -r -p "  Aktifkan WhatsApp Gateway (WAHA)? [Y/n]: " EN_WA
+  EN_WA="${EN_WA:-Y}"
+  [[ "${EN_WA,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},waha"
+  read -r -p "  Aktifkan VPN Server (WireGuard/OpenVPN)? [y/N]: " EN_VPN
+  [[ "${EN_VPN,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn"
+fi
+
+read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
+[[ "${ENABLE_SIM,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},dev-sim"
+
+set_env_val "DEPLOY_PROFILE" "${DEPLOY_PROFILE}"
+set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
+
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+  read -r -p "  UFW aktif — izinkan port 80/tcp & 1812,1813/udp otomatis? [Y/n]: " OPEN_UFW
+  OPEN_UFW="${OPEN_UFW:-Y}"
+  if [[ "${OPEN_UFW,,}" == "y" ]]; then
+    ufw allow 80/tcp >/dev/null 2>&1 || true
+    ufw allow 1812/udp >/dev/null 2>&1 || true
+    ufw allow 1813/udp >/dev/null 2>&1 || true
+    [[ "${DEPLOY_PROFILE}" == "public-vps" ]] && ufw allow 443/tcp >/dev/null 2>&1 || true
+    [[ "${EXTRA_PROFILES}" == *"tr069"* ]] && ufw allow 7547/tcp >/dev/null 2>&1 || true
+    echo -e "  ${GREEN}[OK]${NC} Aturan Firewall UFW diperbarui."
+  fi
+fi
+
+echo ""
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "${WHITE}[5/5] RINGKASAN KONFIGURASI (.env)${NC}"
+echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+echo -e "  Mode Deployment  : ${YELLOW}${DEPLOY_PROFILE}${NC} (Tier: ${YELLOW}${INSTALL_TIER}${NC})"
+echo -e "  Profil Layanan   : ${WHITE}${EXTRA_PROFILES}${NC}"
+echo -e "  Nama Usaha       : ${WHITE}${IN_APP_NAME}${NC}"
+echo -e "  URL Dashboard    : ${WHITE}http://${LAN_IP}${NC}"
+echo -e "  Superadmin       : ${WHITE}${IN_ADMIN_USER}${NC}"
+echo -e "  FreeRADIUS Bind  : ${WHITE}0.0.0.0:1812, 1813 (UDP)${NC}"
+echo ""
+read -r -p "$(echo -e "${GREEN}Lanjutkan instalasi & jalankan server sekarang? [Y/n]: ${NC}")" CONFIRM_RUN
+CONFIRM_RUN="${CONFIRM_RUN:-Y}"
+if [[ "${CONFIRM_RUN,,}" != "y" ]]; then
+  echo -e "${YELLOW}[BATAL] Konfigurasi .env sudah tersimpan. Jalankan ulang install.sh kapan saja.${NC}"
+  exit 0
+fi
+
+PROFILE_ARGS=(--profile "${DEPLOY_PROFILE}")
+IFS=',' read -ra P_LIST <<< "${EXTRA_PROFILES}"
+for p in "${P_LIST[@]}"; do
+  p="$(echo "${p}" | tr -d '[:space:]')"
+  [[ -n "${p}" ]] && PROFILE_ARGS+=(--profile "${p}")
+done
+
+cd "${ROOT_DIR}"
+run_with_spinner "Menarik pre-built image SentraACS..." \
+  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull
+run_with_spinner "Menjalankan container SentraACS..." \
+  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d
+
+echo -e "  ${CYAN}Menunggu SentraACS API sehat...${NC}"
+HEALTH_OK=0
+for _ in $(seq 1 36); do
+  if curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1 || docker exec sentraacs-app curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+    HEALTH_OK=1
+    break
   fi
   sleep 3
 done
 
-echo "[WARN] Stack sudah berjalan, cek status: docker compose ps"
+if [[ ${HEALTH_OK} -eq 1 ]]; then
+  echo -e "  ${GREEN}[OK]${NC} SentraACS API aktif dan sehat!"
+else
+  echo -e "  ${YELLOW}[WARN]${NC} API masih startup. Cek status dengan perintah: sentra"
+fi
+
+# Install global CLI command 'sentra'
+if [[ "${EUID}" -eq 0 ]]; then
+  mkdir -p /etc/sentraacs
+  echo "${ROOT_DIR}" > /etc/sentraacs/install.dir
+  chmod +x "${ROOT_DIR}/sentra-cli.sh"
+  ln -sf "${ROOT_DIR}/sentra-cli.sh" /usr/local/bin/sentra
+fi
+
+echo ""
+echo -e "${GREEN}====================================================================${NC}"
+echo -e "${WHITE}  INSTALASI SELESAI — SIAP PAKAI (TERIMA BERES)${NC}"
+echo -e "${GREEN}====================================================================${NC}"
+echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
+echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
+echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
+echo ""
+echo -e "  2. Setting RADIUS di MikroTik (copy-paste di Terminal Winbox):"
+echo -e "     ${YELLOW}/radius add service=hotspot,ppp address=${LAN_IP} secret=${IN_RAD_SEC} timeout=3s${NC}"
+echo -e "     ${YELLOW}/radius incoming set accept=yes port=3799${NC}"
+echo -e "     ${DIM}*(Aktifkan 'Use RADIUS' di IP -> Hotspot -> Server Profiles)*${NC}"
+echo ""
+echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC} (gaya aaPanel bt)"
+echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
+echo -e "  5. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
+echo -e "${GREEN}====================================================================${NC}"

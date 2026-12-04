@@ -1,37 +1,27 @@
-# SentraACS — Public Deployment Stack
+# SentraACS Deployment & CLI (`sentraacs/deploy`)
 
-Repositori ini berisi paket instalasi resmi **SentraACS Platform** menggunakan Docker Compose dan image siap pakai (`ghcr.io/sentraacs/app`, `ghcr.io/sentraacs/genieacs`, `ghcr.io/sentraacs/freeradius`).
+Repositori publik ini berisi installer interaktif, panel kontrol CLI `sentra`, dan konfigurasi Docker Compose berbasis **pre-built image** (`ghcr.io/sentraacs/*`) tanpa source code aplikasi.
 
-## Instalasi Cepat
-
-Pastikan **Docker Engine** dan **Docker Compose v2** sudah terpasang pada host Linux (Ubuntu/Debian), lalu jalankan:
+## 1. Instalasi Cepat (STB / Mini PC Lokal & VPS)
 
 ```bash
-git clone https://github.com/sentraacs/deploy.git sentraacs
-cd sentraacs
-chmod +x install.sh
-./install.sh
+git clone https://github.com/sentraacs/deploy.git /opt/sentraacs
+cd /opt/sentraacs
+sudo bash install.sh
 ```
 
-> **Kredensial Awal**: Username dan password Superadmin mengikuti `ADMIN_USERNAME` (default `admin`) dan `ADMIN_PASSWORD` (default `ChangeMe123!`) di `.env`. Segera ganti setelah login pertama kali.
+Installer interaktif akan otomatis:
+1. **Mendeteksi Hardware (RAM, CPU, Disk, Port)**:
+   - **RAM ≥ 2 GB**: Direkomendasikan **Versi Full** (`Billing + FreeRADIUS + TR-069 GenieACS + WAHA + VPN`).
+   - **RAM < 2 GB (STB / Mini PC 1 GB)**: Direkomendasikan **Mode Ringan** (`Billing + Voucher Hotspot + FreeRADIUS Lokal`) dan menawarkan pembuatan **Swap 2 GB** otomatis.
+2. **Mengonfigurasi `.env`** (secret acak, akun Superadmin, IP LAN / Domain, `RADIUS_BIND_IP=0.0.0.0`, serta Firewall UFW).
+3. **Menarik pre-built image** (`docker compose pull`), menyalakan container, memasang perintah `sentra`, dan menampilkan perintah `/radius add` untuk MikroTik.
 
-## Profil Deployment
+## 2. Panel Kontrol CLI (`sentra`)
 
-- `public-vps`: VPS publik dengan Caddy HTTPS otomatis (`APP_DOMAIN=domainanda.com`).
-- `local-lan`: Server lokal LAN (`http://<IP-LAN>`).
-- `local-cloudflare`: Server lokal di balik Cloudflare Tunnel (`CLOUDFLARE_TUNNEL_TOKEN`).
-- `local-relay`: Server lokal dengan WireGuard Relay (`./relay/wg0.conf`).
-- `vpn` (opsional): Menambahkan container **WireGuard (ROS7)** dan **OpenVPN (ROS6)** untuk tunnel MikroTik/NAS.
-
-## Update Versi Terbaru
-
-```bash
-docker compose --env-file .env --profile public-vps --profile radius pull
-docker compose --env-file .env --profile public-vps --profile radius up -d
-```
-
-## Lisensi
-
-- SentraACS App & konfigurasi stack: Apache License 2.0 ([LICENSE](LICENSE))
-- GenieACS (`1.2.16`): AGPL-3.0 (container terisolasi)
-- FreeRADIUS (`3.2`): GPL-2.0 (container terisolasi)
+Ketik `sentra` (atau `sudo sentra`) di terminal kapan saja untuk membuka menu interaktif ala `bt` aaPanel:
+- `(1)–(4)`: Restart / Stop / Start / Update image terbaru
+- `(5)–(7)`: Ganti password & username Superadmin, reset limit login
+- `(8)–(13)`: Lihat log, ubah IP Lokal/Domain, ubah port Web, lihat/ganti RADIUS Secret, ganti mode deployment, aktif/matikan layanan (`tr069`, `waha`, `vpn`)
+- `(14)–(16)`: Lihat info default & setting MikroTik, backup database, bersihkan cache Docker
+- `(99) Uninstall SentraACS`: Hapus total (dilengkapi opsi backup terakhir & konfirmasi `HAPUS-SENTRAACS`)

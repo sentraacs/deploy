@@ -55,6 +55,7 @@ services:
       start_period: 15s
 
   mongodb:
+    profiles: ["tr069"]
     image: mongo:7
     container_name: sentraacs-mongodb
     restart: unless-stopped
@@ -77,6 +78,7 @@ services:
   # GenieACS TR-069 Engine (Isolated Services, Unmodified AGPL-3.0 Boundary)
   # ------------------------------------------------------------------------------
   genieacs-cwmp:
+    profiles: ["tr069"]
     image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
     container_name: sentraacs-genieacs-cwmp
     restart: unless-stopped
@@ -101,6 +103,7 @@ services:
       - sentra_acs_access
 
   genieacs-nbi:
+    profiles: ["tr069"]
     image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
     container_name: sentraacs-genieacs-nbi
     restart: unless-stopped
@@ -128,6 +131,7 @@ services:
       start_period: 15s
 
   genieacs-fs:
+    profiles: ["tr069"]
     image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
     container_name: sentraacs-genieacs-fs
     restart: unless-stopped
@@ -183,6 +187,7 @@ services:
   # WhatsApp HTTP API (WAHA NOWEB — Built-in Container, Zero Host Ports)
   # ----------------------------------------------------------------------------
   waha:
+    profiles: ["waha"]
     image: ${WAHA_IMAGE:-devlikeapro/waha:noweb}
     container_name: sentraacs-waha
     restart: unless-stopped
@@ -245,6 +250,7 @@ services:
       APP_NAME: ${APP_NAME:-SentraACS}
       APP_ENV: ${APP_ENV:-production}
       APP_PORT: ${APP_PORT:-8080}
+      INSTALL_TIER: ${INSTALL_TIER:-full}
       DEFAULT_THEME: ${DEFAULT_THEME:-sentra-clean}
       TZ: ${TZ:-Asia/Jakarta}
       JWT_SECRET: ${JWT_SECRET:-change_me_to_long_random_jwt_secret_at_least_32_chars}
@@ -272,10 +278,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      mongodb:
-        condition: service_healthy
-      genieacs-nbi:
-        condition: service_healthy
     networks:
       - sentra_internal
       - sentra_edge
@@ -300,7 +302,7 @@ services:
       APP_DOMAIN: ${APP_DOMAIN:-:80}
       TZ: ${TZ:-Asia/Jakarta}
     ports:
-      - "80:80"
+      - "${APP_HTTP_PORT:-80}:80"
       - "443:443"
       - "443:443/udp"
     volumes:
