@@ -1,12 +1,12 @@
 {
-  "latest_version": "1.1.1",
-  "released_at": "2026-12-04T02:00:00Z",
+  "latest_version": "1.1.2",
+  "released_at": "2026-12-04T02:45:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Reservasi stok e-Voucher 5 menit saat checkout QRIS: kode ditahan sementara selama pembayaran dan otomatis dikembalikan ke stok jika tidak dibayar dalam 5 menit.",
-    "Validasi stok ketat pada Toko e-Voucher: paket berstok 0 tetap tampil dengan status Stok Habis (terkunci tidak bisa diklik) dan tidak ada lagi auto-generate voucher liar.",
-    "Notifikasi otomatis di Pusat Notifikasi Dashboard saat stok paket voucher Hotspot habis, lengkap dengan tombol hapus per item dan Bersihkan Semua."
+    "Penataan ulang menu Pengaturan Sistem dari 13 item panjang menjadi 5 kelompok ringkas (Umum & Akses, Billing & Pembayaran, Integrasi & Layanan, Server & Backup, Lisensi & Update) dilengkapi tab horizontal di atas halaman.",
+    "Perbaikan perhitungan kuota lisensi PPPoE Aktif & Hotspot Aktif agar murni membaca sesi RADIUS aktif secara terpisah (bukan data registrasi dan tidak saling bercampur).",
+    "Shortcut Portal Pelanggan dipindahkan ke menu profil kanan atas agar sidebar tetap rapi di layar laptop dan mobile."
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }
