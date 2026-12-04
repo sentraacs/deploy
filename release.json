@@ -1,13 +1,13 @@
 {
-  "latest_version": "1.0.0",
-  "released_at": "2026-11-26T00:00:00Z",
+  "latest_version": "1.1.0",
+  "released_at": "2026-12-04T00:00:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Desain antarmuka penuh DropX Admin dengan tipografi Geist terpadu serta mode Light/Dark.",
-    "Generator script MikroTik (ROS v6/v7) & Juniper (Junos OS / Evolved) pada modul Router/NAS.",
-    "Kanban Board Tiket SLA, Matriks OLT PON dengan gauge kapasitas, dan Aksi Massal ONT TR-069.",
-    "Server & Engine Monitor (SNMP v2c + Docker Socket Proxy + WireGuard/OpenVPN opsional) dan login berbasis Username."
+    "Engine lisensi Ed25519 terintegrasi dengan aktivasi password, takeover perangkat, paket Pemula/Profesional, dan over-quota auto-lock.",
+    "Modul Manajemen OLT multi-vendor, FTTH Core Management (OTB/ODC/ODP/JB Splice), serta Peta Infrastruktur & Teknisi.",
+    "Modul HR Absensi Selfie & KPI Penggajian, Laporan Pajak Coretax/Jartaplok/BHP-USO, Akuntansi Cashbook, dan Audit Log.",
+    "Peningkatan kontras WCAG AA Light/Dark, responsivitas mobile, dan pembersihan kode hasil audit Anti-Slop."
   ],
-  "release_notes_url": "https://github.com/sentraacs/deploy/releases"
+  "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }
