@@ -350,18 +350,22 @@ action_toggle_optional_services() {
   echo -e "${DIM}Catatan: TR-069 (MongoDB+GenieACS) & WAHA disarankan hanya untuk RAM >= 2 GB.${NC}"
   read -r -p "Aktifkan TR-069 (GenieACS + MongoDB)? [y/N]: " on_tr
   read -r -p "Aktifkan WhatsApp Gateway (WAHA)? [y/N]: " on_wa
-  read -r -p "Aktifkan VPN Server (WireGuard/OpenVPN)? [y/N]: " on_vpn
+  read -r -p "Aktifkan WireGuard (ROS7)? [y/N]: " on_wg
+  read -r -p "Aktifkan OpenVPN (ROS6/7)? [y/N]: " on_ovpn
+  read -r -p "Aktifkan Accel-PPP (SSTP/L2TP)? [y/N]: " on_accel
   local new_extra="radius"
   [[ "${on_tr,,}" == "y" ]] && new_extra="${new_extra},tr069"
   [[ "${on_wa,,}" == "y" ]] && new_extra="${new_extra},waha"
-  [[ "${on_vpn,,}" == "y" ]] && new_extra="${new_extra},vpn"
+  [[ "${on_wg,,}" == "y" ]] && new_extra="${new_extra},vpn-wireguard"
+  [[ "${on_ovpn,,}" == "y" ]] && new_extra="${new_extra},vpn-openvpn"
+  [[ "${on_accel,,}" == "y" ]] && new_extra="${new_extra},vpn-accel"
   set_env_val "EXTRA_PROFILES" "${new_extra}"
   if [[ "${new_extra}" == *"tr069"* || "${new_extra}" == *"waha"* ]]; then
     set_env_val "INSTALL_TIER" "full"
   else
     set_env_val "INSTALL_TIER" "lite"
   fi
-  run_with_spinner "Menyesuaikan layanan aktif (${new_extra})..." dc_cmd up -d --remove-orphans
+  run_with_spinner "Menyesuaikan layanan aktif (${new_extra})..." dc_cmd up -d --build --remove-orphans
 }
 
 action_backup_now() {
@@ -428,7 +432,7 @@ action_uninstall() {
   run_with_spinner "Menghentikan & menghapus container + volume database..." \
     docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" \
     --profile public-vps --profile local-lan --profile local-cloudflare --profile local-relay \
-    --profile radius --profile tr069 --profile waha --profile vpn --profile dev-sim \
+    --profile radius --profile tr069 --profile waha --profile vpn-wireguard --profile vpn-openvpn --profile vpn-accel --profile dev-sim \
     down -v --remove-orphans
 
   read -r -p "Hapus juga image Docker ghcr.io/sentraacs/* untuk mengosongkan disk? [Y/n]: " rm_img

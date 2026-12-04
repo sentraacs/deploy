@@ -23,6 +23,7 @@ volumes:
   caddy_config:
   wg_data:
   ovpn_data:
+  accel_ppp_data:
 
 services:
   # ----------------------------------------------------------------------------
@@ -273,6 +274,8 @@ services:
       DOCKER_PROXY_URL: ${DOCKER_PROXY_URL:-http://docker-proxy:2375}
     volumes:
       - backup_data:/var/lib/sentraacs/backups
+      - ovpn_data:/var/lib/sentraacs/ovpn
+      - accel_ppp_data:/var/lib/sentraacs/accel-ppp
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -354,10 +357,13 @@ services:
       - sentra_edge
 
   # ------------------------------------------------------------------------------
-  # Optional MikroTik VPN Tunnel Engines (WireGuard ROS7 & OpenVPN ROS6 — Profile: vpn)
+  # Optional MikroTik VPN Tunnel Engines (Split Profiles for VPS Compatibility)
+  #   - vpn-wireguard : WireGuard (RouterOS v7)
+  #   - vpn-openvpn   : OpenVPN auto-init (RouterOS v6 & v7, needs /dev/net/tun)
+  #   - vpn-accel     : Accel-PPP SSTP & L2TP (needs /dev/ppp)
   # ------------------------------------------------------------------------------
   wireguard:
-    profiles: ["vpn"]
+    profiles: ["vpn-wireguard"]
     image: lscr.io/linuxserver/wireguard:latest
     container_name: sentraacs-wireguard
     restart: unless-stopped
@@ -385,14 +391,23 @@ services:
       - sentra_edge
 
   openvpn:
-    profiles: ["vpn"]
-    image: kylemanna/openvpn:latest
+    profiles: ["vpn-openvpn"]
+    build:
+      context: ./openvpn
+    image: sentraacs/openvpn:latest
     container_name: sentraacs-openvpn
     restart: unless-stopped
     mem_limit: 96m
     logging: *default-logging
     cap_add:
       - NET_ADMIN
+    sysctls:
+      - net.ipv4.ip_forward=1
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      OVPN_SUBNET: "10.240.20.0/24"
+      OVPN_GATEWAY: "10.240.20.1"
+      OVPN_NETWORK: "10.240.20.0"
     ports:
       - "1194:1194/tcp"
     volumes:
@@ -400,3 +415,35 @@ services:
     networks:
       - sentra_internal
       - sentra_edge
+      - sentra_acs_access
+
+  accel-ppp:
+    profiles: ["vpn-accel"]
+    build:
+      context: ./accel-ppp
+    image: sentraacs/accel-ppp:latest
+    container_name: sentraacs-accel-ppp
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/ppp:/dev/ppp
+    sysctls:
+      - net.ipv4.ip_forward=1
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      ACCEL_SUBNET: "10.240.21.0/24"
+      ACCEL_GATEWAY: "10.240.21.1"
+      ACCEL_SSTP_PORT: "8443"
+      ACCEL_L2TP_PORT: "1701"
+    ports:
+      - "8443:8443/tcp"
+      - "1701:1701/udp"
+    volumes:
+      - accel_ppp_data:/etc/accel-ppp
+    networks:
+      - sentra_internal
+      - sentra_edge
+      - sentra_acs_access

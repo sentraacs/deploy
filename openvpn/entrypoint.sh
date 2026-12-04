@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+OVPN_DIR="/etc/openvpn"
+OVPN_CONF="${OVPN_DIR}/openvpn.conf"
+CCD_DIR="${OVPN_DIR}/ccd"
+PASSWD_DB="${OVPN_DIR}/users.passwd"
+
+OVPN_GW="${OVPN_GATEWAY:-10.240.20.1}"
+OVPN_NET="${OVPN_NETWORK:-10.240.20.0}"
+OVPN_CIDR="${OVPN_SUBNET:-10.240.20.0/24}"
+
+mkdir -p "${OVPN_DIR}" "${CCD_DIR}" /dev/net
+if [[ ! -c /dev/net/tun ]]; then
+    mknod /dev/net/tun c 10 200 || true
+fi
+
+touch "${PASSWD_DB}" "${OVPN_DIR}/ipp.txt"
+chmod 755 "${OVPN_DIR}"
+chmod 777 "${CCD_DIR}"
+chmod 666 "${PASSWD_DB}"
+
+# Non-destructive PKI + server config initialization on first run
+if [[ ! -f "${OVPN_CONF}" ]]; then
+    echo "[OpenVPN] Initializing PKI & MikroTik user/pass config (${OVPN_CIDR}, TCP 1194)..."
+
+    if [[ ! -f "${OVPN_DIR}/ca.crt" || ! -f "${OVPN_DIR}/ca.key" ]]; then
+        openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "${OVPN_DIR}/ca.key" \
+            -out "${OVPN_DIR}/ca.crt" \
+            -days 3650 \
+            -subj "/CN=SentraACS-VPN-CA/O=SentraACS"
+        chmod 600 "${OVPN_DIR}/ca.key"
+    fi
+
+    if [[ ! -f "${OVPN_DIR}/server.crt" || ! -f "${OVPN_DIR}/server.key" ]]; then
+        cat > /tmp/server_ext.cnf <<'EOF'
+[v3_server]
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+EOF
+        openssl req -newkey rsa:2048 -nodes \
+            -keyout "${OVPN_DIR}/server.key" \
+            -out /tmp/server.csr \
+            -subj "/CN=sentraacs-openvpn/O=SentraACS"
+        openssl x509 -req -in /tmp/server.csr \
+            -CA "${OVPN_DIR}/ca.crt" -CAkey "${OVPN_DIR}/ca.key" -CAcreateserial \
+            -out "${OVPN_DIR}/server.crt" -days 3650 \
+            -extfile /tmp/server_ext.cnf -extensions v3_server
+        rm -f /tmp/server.csr /tmp/server_ext.cnf
+        chmod 600 "${OVPN_DIR}/server.key"
+    fi
+
+    if [[ ! -f "${OVPN_DIR}/dh.pem" ]]; then
+        openssl dhparam -dsaparam -out "${OVPN_DIR}/dh.pem" 2048
+    fi
+
+    OVPN_VER="$(openvpn --version 2>&1 | head -n1 | grep -oE '[0-9]+\.[0-9]+' | head -n1 || echo "2.5")"
+    CIPHER_BLOCK="cipher AES-256-CBC
+auth SHA1
+data-ciphers AES-256-CBC:AES-256-GCM
+data-ciphers-fallback AES-256-CBC"
+    if [[ "${OVPN_VER}" == 2.4* ]]; then
+        CIPHER_BLOCK="cipher AES-256-CBC
+auth SHA1
+ncp-ciphers AES-256-CBC:AES-256-GCM"
+    fi
+
+    cat > "${OVPN_CONF}" <<EOF
+port 1194
+proto tcp-server
+dev tun0
+topology subnet
+server ${OVPN_NET} 255.255.255.0
+ifconfig-pool-persist ${OVPN_DIR}/ipp.txt
+client-config-dir ${CCD_DIR}
+
+ca ${OVPN_DIR}/ca.crt
+cert ${OVPN_DIR}/server.crt
+key ${OVPN_DIR}/server.key
+dh ${OVPN_DIR}/dh.pem
+
+${CIPHER_BLOCK}
+
+verify-client-cert none
+username-as-common-name
+script-security 3
+auth-user-pass-verify /usr/local/bin/auth-check.sh via-file
+
+keepalive 10 60
+persist-key
+persist-tun
+status ${OVPN_DIR}/openvpn-status.log 10
+verb 3
+EOF
+    echo "[OpenVPN] Initialized ${OVPN_CONF} (OpenVPN ${OVPN_VER})."
+else
+    echo "[OpenVPN] Existing configuration preserved at ${OVPN_CONF}."
+fi
+
+# Migrate persisted openvpn.conf & ipp.txt from legacy 172.16.20.0/24 to managed OVPN_NET
+if [[ -f "${OVPN_CONF}" ]]; then
+    sed -i "s|^server 172\.16\.20\.0 255\.255\.255\.0|server ${OVPN_NET} 255.255.255.0|" "${OVPN_CONF}"
+fi
+if [[ -f "${OVPN_DIR}/ipp.txt" ]] && grep -q '172\.16\.20\.' "${OVPN_DIR}/ipp.txt" 2>/dev/null; then
+    sed -i '/172\.16\.20\./d' "${OVPN_DIR}/ipp.txt"
+fi
+
+sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+
+# Forward FreeRADIUS Auth/Acct (1812/1813 UDP) from MikroTik VPN clients to sentraacs-freeradius (172.29.20.3)
+# NOTE: No MASQUERADE on 1812/1813 so FreeRADIUS sees the router's true VPN IP for radius.nas lookup.
+RAD_HOST_IP="${RADIUS_VPN_NET_IP:-172.29.20.3}"
+iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p udp --dport 1812 -j DNAT --to-destination "${RAD_HOST_IP}:1812" 2>/dev/null || \
+    iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p udp --dport 1812 -j DNAT --to-destination "${RAD_HOST_IP}:1812"
+iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p udp --dport 1813 -j DNAT --to-destination "${RAD_HOST_IP}:1813" 2>/dev/null || \
+    iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p udp --dport 1813 -j DNAT --to-destination "${RAD_HOST_IP}:1813"
+
+# Optional CWMP (TCP 7547) & HTTP/HTTPS Portal/API (TCP 80 -> 8080 sentraacs-app) over VPN gateway
+APP_VPN_IP="${APP_VPN_NET_IP:-172.29.20.4}"
+iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 8080 -j DNAT --to-destination "${APP_VPN_IP}:8080" 2>/dev/null || \
+    iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 8080 -j DNAT --to-destination "${APP_VPN_IP}:8080"
+iptables -t nat -C POSTROUTING -d "${APP_VPN_IP}" -p tcp --dport 8080 -j MASQUERADE 2>/dev/null || \
+    iptables -t nat -A POSTROUTING -d "${APP_VPN_IP}" -p tcp --dport 8080 -j MASQUERADE
+iptables -t nat -C POSTROUTING -s "${APP_VPN_IP}" -o tun0 -j MASQUERADE 2>/dev/null || \
+    iptables -t nat -A POSTROUTING -s "${APP_VPN_IP}" -o tun0 -j MASQUERADE
+
+CWMP_IP="$(getent hosts genieacs-cwmp 2>/dev/null | awk '{print $1; exit}' || true)"
+if [[ -n "${CWMP_IP}" ]]; then
+    iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${CWMP_IP}:7547" 2>/dev/null || \
+        iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${CWMP_IP}:7547"
+    iptables -t nat -C POSTROUTING -d "${CWMP_IP}" -p tcp --dport 7547 -j MASQUERADE 2>/dev/null || \
+        iptables -t nat -A POSTROUTING -d "${CWMP_IP}" -p tcp --dport 7547 -j MASQUERADE
+fi
+
+iptables -C FORWARD -i tun0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i tun0 -j ACCEPT
+iptables -C FORWARD -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
+    iptables -A FORWARD -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -C FORWARD -i eth+ -o tun0 -d "${OVPN_CIDR}" -j ACCEPT 2>/dev/null || \
+    iptables -A FORWARD -i eth+ -o tun0 -d "${OVPN_CIDR}" -j ACCEPT
+
+echo "[OpenVPN] Starting server on 1194/tcp (${OVPN_CIDR}, Gateway ${OVPN_GW}, RADIUS DNAT -> ${RAD_HOST_IP})..."
+exec openvpn --config "${OVPN_CONF}"

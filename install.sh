@@ -165,8 +165,9 @@ if ! command -v docker >/dev/null 2>&1; then
     fi
     systemctl enable --now docker 2>/dev/null || true
   else
-    echo -e "${RED}[ERROR] Docker wajib terpasang. Jalankan: curl -fsSL https://get.docker.com | sh${NC}"
-    exit 1
+    echo -e "  ${CYAN}[INFO]${NC} Instalasi ditunda karena Docker belum terpasang."
+    echo -e "  ${DIM}Silakan pasang Docker terlebih dahulu, lalu jalankan kembali: sudo bash install.sh${NC}"
+    exit 0
   fi
 else
   echo -e "  ${GREEN}[OK]${NC} Docker              : ${WHITE}$(docker --version | cut -d',' -f1)${NC}"
@@ -265,18 +266,35 @@ read -r -p "  Nama Usaha / ISP (APP_NAME) [SentraACS]: " IN_APP_NAME
 IN_APP_NAME="${IN_APP_NAME:-SentraACS}"
 read -r -p "  Timezone (TZ) [Asia/Jakarta]: " IN_TZ
 IN_TZ="${IN_TZ:-Asia/Jakarta}"
+case "${IN_TZ,,}" in
+  asia/jakarta|wib) IN_TZ="Asia/Jakarta" ;;
+  asia/makassar|wita) IN_TZ="Asia/Makassar" ;;
+  asia/jayapura|wit) IN_TZ="Asia/Jayapura" ;;
+esac
 read -r -p "  Username Superadmin [admin]: " IN_ADMIN_USER
 IN_ADMIN_USER="${IN_ADMIN_USER:-admin}"
 read -r -p "  Nama Tampilan Admin [Superadmin]: " IN_ADMIN_NAME
 IN_ADMIN_NAME="${IN_ADMIN_NAME:-Superadmin}"
 read -r -p "  Email Admin [admin@local.lan]: " IN_ADMIN_EMAIL
 IN_ADMIN_EMAIL="${IN_ADMIN_EMAIL:-admin@local.lan}"
-read -r -s -p "  Password Admin (kosongkan untuk acak aman): " IN_ADMIN_PASS
-echo ""
-if [[ -z "${IN_ADMIN_PASS}" ]]; then
-  IN_ADMIN_PASS="$(gen_secret | cut -c1-12)"
-  echo -e "  ${GREEN}[OK]${NC} Password acak dibuat: ${YELLOW}${IN_ADMIN_PASS}${NC}"
-fi
+while true; do
+  read -r -s -p "  Password Admin (min. 12 karakter, kosongkan untuk acak aman): " IN_ADMIN_PASS
+  echo ""
+  if [[ -z "${IN_ADMIN_PASS}" ]]; then
+    IN_ADMIN_PASS="$(gen_secret | cut -c1-14)"
+    echo -e "  ${GREEN}[OK]${NC} Password acak dibuat: ${YELLOW}${IN_ADMIN_PASS}${NC}"
+    break
+  fi
+  if [[ ${#IN_ADMIN_PASS} -lt 12 ]]; then
+    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu pendek (${#IN_ADMIN_PASS} karakter). Wajib minimal 12 karakter."
+    continue
+  fi
+  if [[ "${IN_ADMIN_PASS}" == "ChangeMe123!" || "${IN_ADMIN_PASS,,}" == "admin1234567" || "${IN_ADMIN_PASS,,}" == "password1234" ]]; then
+    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu umum. Gunakan kombinasi lain."
+    continue
+  fi
+  break
+done
 
 set_env_val "APP_NAME" "${IN_APP_NAME}"
 set_env_val "TZ" "${IN_TZ}"
@@ -352,8 +370,34 @@ if [[ "${INSTALL_TIER}" == "full" ]]; then
   read -r -p "  Aktifkan WhatsApp Gateway (WAHA)? [Y/n]: " EN_WA
   EN_WA="${EN_WA:-Y}"
   [[ "${EN_WA,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},waha"
-  read -r -p "  Aktifkan VPN Server (WireGuard/OpenVPN)? [y/N]: " EN_VPN
-  [[ "${EN_VPN,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn"
+
+  # Deteksi dukungan kernel untuk VPN Server
+  modprobe wireguard >/dev/null 2>&1 || true
+  modprobe ppp_generic >/dev/null 2>&1 || true
+  HAS_WG=0; [[ -d /sys/module/wireguard ]] && HAS_WG=1
+  HAS_TUN=0; [[ -e /dev/net/tun ]] && HAS_TUN=1
+  HAS_PPP=0; [[ -e /dev/ppp ]] && HAS_PPP=1
+
+  echo ""
+  echo -e "  ${CYAN}Pilih Engine VPN untuk koneksi MikroTik -> RADIUS:${NC}"
+  echo -e "    1) Tanpa VPN (MikroTik di LAN sama / IP Public) [Default]"
+  echo -e "    2) WireGuard (RouterOS v7)          $([[ ${HAS_WG} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[Kernel tidak terdeteksi]${NC}")"
+  echo -e "    3) OpenVPN (RouterOS v6 & v7)       $([[ ${HAS_TUN} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[/dev/net/tun tidak ada]${NC}")"
+  echo -e "    4) SSTP / L2TP (Accel-PPP)          $([[ ${HAS_PPP} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[/dev/ppp tidak ada]${NC}")"
+  echo -e "    5) Semua VPN yang didukung perangkat ini"
+  read -r -p "  Pilihan VPN [1-5] (default: 1): " VPN_CHOICE
+  VPN_CHOICE="${VPN_CHOICE:-1}"
+  case "${VPN_CHOICE}" in
+    2) [[ ${HAS_WG} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-wireguard" || echo -e "  ${YELLOW}[WARN] WireGuard dilewati karena modul kernel tidak tersedia.${NC}" ;;
+    3) [[ ${HAS_TUN} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-openvpn" || echo -e "  ${YELLOW}[WARN] OpenVPN dilewati karena /dev/net/tun tidak tersedia.${NC}" ;;
+    4) [[ ${HAS_PPP} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-accel" || echo -e "  ${YELLOW}[WARN] Accel-PPP dilewati karena /dev/ppp tidak tersedia di VPS ini.${NC}" ;;
+    5)
+      [[ ${HAS_WG} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-wireguard"
+      [[ ${HAS_TUN} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-openvpn"
+      [[ ${HAS_PPP} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-accel"
+      ;;
+    *) ;;
+  esac
 fi
 
 read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
@@ -402,9 +446,14 @@ done
 
 cd "${ROOT_DIR}"
 run_with_spinner "Menarik pre-built image SentraACS..." \
-  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull
-run_with_spinner "Menjalankan container SentraACS..." \
-  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d
+  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull --ignore-buildable
+if ! run_with_spinner "Menjalankan container SentraACS..." \
+  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d --build; then
+  echo ""
+  echo -e "${YELLOW}--- Log terakhir sentraacs-app ---${NC}"
+  docker logs --tail 35 sentraacs-app 2>&1 || true
+  exit 1
+fi
 
 echo -e "  ${CYAN}Menunggu SentraACS API sehat...${NC}"
 HEALTH_OK=0
