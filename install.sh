@@ -20,11 +20,13 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   MAGENTA='\033[1;35m'
   CYAN='\033[1;36m'
   WHITE='\033[1;37m'
-  DIM='\033[0;90m'
+  DIM='\033[0;37m'
   NC='\033[0m'
 else
   RED='' GREEN='' YELLOW='' BLUE='' MAGENTA='' CYAN='' WHITE='' DIM='' NC=''
 fi
+
+trap 'tput cnorm 2>/dev/null || true' EXIT
 
 run_with_spinner() {
   local label="$1"
@@ -41,8 +43,8 @@ run_with_spinner() {
     i=$((i + 1))
     sleep 0.1
   done
-  wait "${pid}"
-  local rc=$?
+  local rc=0
+  wait "${pid}" || rc=$?
   tput cnorm 2>/dev/null || true
   if [[ ${rc} -eq 0 ]]; then
     printf "\r  ${GREEN}[OK]${NC} %s\n" "${label}"
@@ -52,6 +54,27 @@ run_with_spinner() {
   fi
   rm -f "${tmp_log}"
   return ${rc}
+}
+
+install_docker_auto() {
+  local os_id=""
+  if [[ -f /etc/os-release ]]; then
+    os_id="$(. /etc/os-release && echo "${ID:-}")"
+  fi
+  if [[ "${os_id}" == "linuxmint" ]]; then
+    apt-get update -y
+    apt-get install -y docker.io docker-compose-v2 || apt-get install -y docker.io docker-compose-plugin
+    return $?
+  fi
+  if curl -fsSL https://get.docker.com | sh; then
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y
+    apt-get install -y docker.io docker-compose-v2 || apt-get install -y docker.io docker-compose-plugin
+    return $?
+  fi
+  return 1
 }
 
 gen_secret() {
@@ -125,14 +148,21 @@ DISK_FREE_GB="$(df -BG "${ROOT_DIR}" | awk 'NR==2 {gsub(/G/,"",$4); print $4}' |
 
 echo -e "  ${GREEN}[OK]${NC} OS terdeteksi       : ${WHITE}${OS_NAME}${NC}"
 echo -e "  ${GREEN}[OK]${NC} CPU & RAM           : ${WHITE}${CPU_CORES} Core | ${RAM_MB} MB RAM | ${SWAP_MB} MB Swap${NC}"
-echo -e "  ${GREEN}[OK]${NC} Ruang disk kosong   : ${WHITE}${DISK_FREE_GB} GB${NC}"
+if [[ "${DISK_FREE_GB}" -lt 10 ]]; then
+  echo -e "  ${YELLOW}[WARN]${NC} Ruang disk kosong : ${YELLOW}${DISK_FREE_GB} GB${NC} (disarankan minimal 10 GB untuk image Docker)"
+else
+  echo -e "  ${GREEN}[OK]${NC} Ruang disk kosong   : ${WHITE}${DISK_FREE_GB} GB${NC}"
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo -e "  ${YELLOW}[WARN]${NC} Docker belum terpasang."
   read -r -p "  Pasang Docker otomatis sekarang? [Y/n]: " INST_DOCKER
   INST_DOCKER="${INST_DOCKER:-Y}"
   if [[ "${INST_DOCKER,,}" == "y" ]]; then
-    run_with_spinner "Mengunduh dan memasang Docker Engine..." bash -c "curl -fsSL https://get.docker.com | sh"
+    if ! run_with_spinner "Mengunduh dan memasang Docker Engine..." install_docker_auto; then
+      echo -e "${RED}[ERROR] Gagal memasang Docker otomatis. Cek koneksi/ruang disk atau pasang manual.${NC}"
+      exit 1
+    fi
     systemctl enable --now docker 2>/dev/null || true
   else
     echo -e "${RED}[ERROR] Docker wajib terpasang. Jalankan: curl -fsSL https://get.docker.com | sh${NC}"

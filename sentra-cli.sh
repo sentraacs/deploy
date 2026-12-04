@@ -14,7 +14,7 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   MAGENTA='\033[1;35m'
   CYAN='\033[1;36m'
   WHITE='\033[1;37m'
-  DIM='\033[0;90m'
+  DIM='\033[0;37m'
   NC='\033[0m'
 else
   RED='' GREEN='' YELLOW='' BLUE='' MAGENTA='' CYAN='' WHITE='' DIM='' NC=''
@@ -58,6 +58,8 @@ fi
 COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
 ENV_FILE="${ROOT_DIR}/.env"
 
+trap 'tput cnorm 2>/dev/null || true' EXIT
+
 run_with_spinner() {
   local label="$1"
   shift
@@ -73,8 +75,8 @@ run_with_spinner() {
     i=$((i + 1))
     sleep 0.1
   done
-  wait "${pid}"
-  local rc=$?
+  local rc=0
+  wait "${pid}" || rc=$?
   tput cnorm 2>/dev/null || true
   if [[ ${rc} -eq 0 ]]; then
     printf "\r  ${GREEN}[OK]${NC} %s\n" "${label}"
