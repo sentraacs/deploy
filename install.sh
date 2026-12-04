@@ -3,12 +3,47 @@ set -euo pipefail
 
 # ==============================================================================
 # SentraACS Public Interactive Installer (https://github.com/sentraacs/deploy)
-# Pulls pre-built images from ghcr.io/sentraacs/* (zero private source code)
-# Supports: STB / Mini PC Local LAN (1GB Lite & 2GB+ Full), Public VPS,
-#           Cloudflare Tunnel, WireGuard Relay
+# One-liner:
+#   curl -fsSL https://raw.githubusercontent.com/sentraacs/deploy/main/install.sh | sudo bash
 # ==============================================================================
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEPLOY_REPO_URL="https://github.com/sentraacs/deploy.git"
+DEFAULT_INSTALL_DIR="/opt/sentraacs"
+
+# Auto-bootstrap when executed via `curl ... | bash`
+SCRIPT_SRC="${BASH_SOURCE[0]:-}"
+LOCAL_DIR=""
+if [[ -n "${SCRIPT_SRC}" && -f "${SCRIPT_SRC}" ]]; then
+  LOCAL_DIR="$(cd "$(dirname "${SCRIPT_SRC}")" && pwd)"
+fi
+
+if [[ -z "${LOCAL_DIR}" || ! -f "${LOCAL_DIR}/docker-compose.yml" ]]; then
+  echo "[INFO] Menyiapkan installer SentraACS di ${DEFAULT_INSTALL_DIR}..."
+  if ! command -v git >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update -y >/dev/null 2>&1 && apt-get install -y git >/dev/null 2>&1
+    else
+      echo "[ERROR] Git belum terpasang. Pasang git terlebih dahulu lalu jalankan ulang."
+      exit 1
+    fi
+  fi
+  if [[ -d "${DEFAULT_INSTALL_DIR}/.git" ]]; then
+    git -C "${DEFAULT_INSTALL_DIR}" pull --ff-only origin main >/dev/null 2>&1 || true
+  else
+    git clone "${DEPLOY_REPO_URL}" "${DEFAULT_INSTALL_DIR}"
+  fi
+  if [[ -e /dev/tty ]]; then
+    exec bash "${DEFAULT_INSTALL_DIR}/install.sh" < /dev/tty
+  else
+    exec bash "${DEFAULT_INSTALL_DIR}/install.sh"
+  fi
+fi
+
+if [[ ! -t 0 && -e /dev/tty ]]; then
+  exec < /dev/tty
+fi
+
+ROOT_DIR="${LOCAL_DIR}"
 ENV_FILE="${ROOT_DIR}/.env"
 EXAMPLE_FILE="${ROOT_DIR}/.env.example"
 
@@ -27,6 +62,26 @@ else
 fi
 
 trap 'tput cnorm 2>/dev/null || true' EXIT
+
+render_step() {
+  local step_no="$1"
+  local step_title="$2"
+  local bar=""
+  local idx
+  for idx in 1 2 3 4 5; do
+    if [[ ${idx} -le ${step_no} ]]; then
+      bar="${bar}■"
+    else
+      bar="${bar}□"
+    fi
+  done
+  clear 2>/dev/null || true
+  echo -e "${CYAN}====================================================================${NC}"
+  echo -e "${WHITE}  SentraACS Platform Installer ${DIM}(Billing + FreeRADIUS + TR-069)${NC}"
+  echo -e "  ${GREEN}[${bar}]${NC} ${CYAN}Langkah ${step_no}/5:${NC} ${WHITE}${step_title}${NC}"
+  echo -e "${CYAN}====================================================================${NC}"
+  echo ""
+}
 
 run_with_spinner() {
   local label="$1"
@@ -125,17 +180,17 @@ echo -e "${CYAN}================================================================
 echo ""
 echo -e "${YELLOW}[PERSIAPAN SEBELUM MULAI]${NC}"
 echo "  Pastikan perangkat Anda sudah memenuhi syarat berikut:"
-echo "  1. OS Linux (Ubuntu 22.04/24.04 atau Debian 12) dengan akses root/sudo."
+echo "  1. OS Linux (Ubuntu 22.04/24.04, Debian 12, atau Linux Mint) akses root/sudo."
 echo "  2. RAM minimal 1 GB (Mode Ringan Hotspot) atau >= 2 GB (Versi Full)."
 echo "  3. Perangkat terhubung internet outbound (untuk download image & update)."
 echo "  4. Untuk mode Lokal LAN: disarankan IP LAN sudah statis (DHCP Static Lease)."
 echo ""
 read -r -p "$(echo -e "${DIM}Tekan [Enter] untuk memeriksa kesiapan sistem...${NC}")" _
 
-echo ""
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
-echo -e "${WHITE}[1/5] PEMERIKSAAN SISTEM & DETEKSI HARDWARE${NC}"
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+# ==============================================================================
+# STEP 1/5: PEMERIKSAAN SISTEM & DETEKSI HARDWARE
+# ==============================================================================
+render_step 1 "PEMERIKSAAN SISTEM & DETEKSI HARDWARE"
 
 OS_NAME="Linux"
 if [[ -f /etc/os-release ]]; then
@@ -166,7 +221,7 @@ if ! command -v docker >/dev/null 2>&1; then
     systemctl enable --now docker 2>/dev/null || true
   else
     echo -e "  ${CYAN}[INFO]${NC} Instalasi ditunda karena Docker belum terpasang."
-    echo -e "  ${DIM}Silakan pasang Docker terlebih dahulu, lalu jalankan kembali: sudo bash install.sh${NC}"
+    echo -e "  ${DIM}Silakan pasang Docker terlebih dahulu, lalu jalankan kembali installer.${NC}"
     exit 0
   fi
 else
@@ -210,9 +265,13 @@ else
 fi
 
 echo ""
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
-echo -e "${WHITE}[2/5] PILIH MODE DEPLOYMENT & PAKET LAYANAN${NC}"
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+read -r -p "$(echo -e "${DIM}Tekan [Enter] untuk lanjut ke Langkah 2/5...${NC}")" _
+
+# ==============================================================================
+# STEP 2/5: PILIH MODE DEPLOYMENT & PAKET LAYANAN
+# ==============================================================================
+render_step 2 "PILIH MODE DEPLOYMENT & PAKET LAYANAN"
+
 echo "  1) STB / Mini PC / Server Lokal LAN (Hotspot & Billing Lokal) [Default]"
 echo "  2) VPS Public + SSL HTTPS (Butuh Domain Public)"
 echo "  3) Server Lokal + Cloudflare Tunnel (Akses Luar tanpa IP Public)"
@@ -258,10 +317,11 @@ if [[ ! -f "${ENV_FILE}" ]]; then
   chmod 600 "${ENV_FILE}"
 fi
 
-echo ""
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
-echo -e "${WHITE}[3/5] KONFIGURASI IDENTITAS & AKUN SUPERADMIN${NC}"
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+# ==============================================================================
+# STEP 3/5: KONFIGURASI IDENTITAS & AKUN SUPERADMIN
+# ==============================================================================
+render_step 3 "KONFIGURASI IDENTITAS & AKUN SUPERADMIN"
+
 read -r -p "  Nama Usaha / ISP (APP_NAME) [SentraACS]: " IN_APP_NAME
 IN_APP_NAME="${IN_APP_NAME:-SentraACS}"
 read -r -p "  Timezone (TZ) [Asia/Jakarta]: " IN_TZ
@@ -304,10 +364,10 @@ set_env_val "ADMIN_EMAIL" "${IN_ADMIN_EMAIL}"
 set_env_val "ADMIN_PASSWORD" "${IN_ADMIN_PASS}"
 set_env_val "INSTALL_TIER" "${INSTALL_TIER}"
 
-echo ""
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
-echo -e "${WHITE}[4/5] KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & FIREWALL${NC}"
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+# ==============================================================================
+# STEP 4/5: KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & FIREWALL
+# ==============================================================================
+render_step 4 "KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & VPN"
 
 LAN_IP="$(detect_lan_ip)"
 case "${MODE_CHOICE}" in
@@ -371,7 +431,6 @@ if [[ "${INSTALL_TIER}" == "full" ]]; then
   EN_WA="${EN_WA:-Y}"
   [[ "${EN_WA,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},waha"
 
-  # Deteksi dukungan kernel untuk VPN Server
   modprobe wireguard >/dev/null 2>&1 || true
   modprobe ppp_generic >/dev/null 2>&1 || true
   HAS_WG=0; [[ -d /sys/module/wireguard ]] && HAS_WG=1
@@ -419,10 +478,11 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: a
   fi
 fi
 
-echo ""
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
-echo -e "${WHITE}[5/5] RINGKASAN KONFIGURASI (.env)${NC}"
-echo -e "${CYAN}--------------------------------------------------------------------${NC}"
+# ==============================================================================
+# STEP 5/5: RINGKASAN KONFIGURASI & EKSEKUSI
+# ==============================================================================
+render_step 5 "RINGKASAN KONFIGURASI & INSTALASI"
+
 echo -e "  Mode Deployment  : ${YELLOW}${DEPLOY_PROFILE}${NC} (Tier: ${YELLOW}${INSTALL_TIER}${NC})"
 echo -e "  Profil Layanan   : ${WHITE}${EXTRA_PROFILES}${NC}"
 echo -e "  Nama Usaha       : ${WHITE}${IN_APP_NAME}${NC}"
@@ -471,7 +531,6 @@ else
   echo -e "  ${YELLOW}[WARN]${NC} API masih startup. Cek status dengan perintah: sentra"
 fi
 
-# Install global CLI command 'sentra'
 if [[ "${EUID}" -eq 0 ]]; then
   mkdir -p /etc/sentraacs
   echo "${ROOT_DIR}" > /etc/sentraacs/install.dir
