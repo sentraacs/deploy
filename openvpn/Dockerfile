@@ -1,8 +1,6 @@
-FROM kylemanna/openvpn:latest
+FROM alpine:3.21
 
-RUN if command -v apk >/dev/null 2>&1; then \
-        apk add --no-cache bash openssl iptables iproute2 grep; \
-    fi
+RUN apk add --no-cache openvpn easy-rsa bash openssl iptables iproute2 grep
 
 COPY auth-check.sh /usr/local/bin/auth-check.sh
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh

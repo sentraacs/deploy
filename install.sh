@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+export NEEDRESTART_SUSPEND=1
+
 # ==============================================================================
 # SentraACS Public Interactive Installer (https://github.com/sentraacs/deploy)
 # One-liner:
@@ -388,6 +392,11 @@ case "${MODE_CHOICE}" in
     DOMAIN_VAL="${DOMAIN_VAL:-:80}"
     set_env_val "APP_DOMAIN" "${DOMAIN_VAL}"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    PUB_IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || curl -fsS --max-time 4 https://ifconfig.me 2>/dev/null || true)"
+    if [[ -n "${PUB_IP}" ]]; then
+      LAN_IP="${PUB_IP}"
+      echo -e "  ${GREEN}[OK]${NC} IP Publik terdeteksi: ${WHITE}${LAN_IP}${NC}"
+    fi
     ;;
   3)
     DEPLOY_PROFILE="local-cloudflare"
@@ -532,10 +541,12 @@ else
 fi
 
 if [[ "${EUID}" -eq 0 ]]; then
-  mkdir -p /etc/sentraacs
+  mkdir -p /etc/sentraacs /etc/systemd/journald.conf.d
   echo "${ROOT_DIR}" > /etc/sentraacs/install.dir
   chmod +x "${ROOT_DIR}/sentra-cli.sh"
   ln -sf "${ROOT_DIR}/sentra-cli.sh" /usr/local/bin/sentra
+  printf '[Journal]\nSystemMaxUse=500M\n' > /etc/systemd/journald.conf.d/99-sentraacs.conf
+  systemctl restart systemd-journald >/dev/null 2>&1 || true
 fi
 
 echo ""
