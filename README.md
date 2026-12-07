@@ -20,7 +20,7 @@ Installer interaktif akan otomatis:
 
 ## 2. Panel Kontrol CLI (`sentra`)
 
-Ketik `sentra` (atau `sudo sentra`) di terminal kapan saja untuk membuka menu interaktif ala `bt` aaPanel:
+Ketik `sentra` (atau `sudo sentra`) di terminal kapan saja untuk membuka menu interaktif:
 - `(1)–(4)`: Restart / Stop / Start / Update image terbaru
 - `(5)–(7)`: Ganti password & username Superadmin, reset limit login
 - `(8)–(13)`: Lihat log, ubah IP Lokal/Domain, ubah port Web, lihat/ganti RADIUS Secret, ganti mode deployment, aktif/matikan layanan (`tr069`, `waha`, `vpn-*`)
