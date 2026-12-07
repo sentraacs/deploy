@@ -1,12 +1,10 @@
 {
-  "latest_version": "1.2.0",
-  "released_at": "2026-12-04T11:05:00Z",
+  "latest_version": "1.2.1",
+  "released_at": "2026-12-07T04:00:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Penyederhanaan modul Keuangan & Laporan: Mode Akuntan (default OFF), strip ringkas Buku Kas, serta format PDF Laba Rugi & Neraca perusahaan jasa.",
-    "Pembersihan UI operasional: kotak KPI warna-warni dibatasi hanya di Dashboard, dan halaman Inventaris Gudang memakai 2 Donut/Ring Chart collapsible.",
-    "Perbaikan kontras WCAG AA di Mode Light & Mode Dark (termasuk perbaikan token preset sentra-clean di themes.css dan banner redaman FTTH)."
+    "Perbaikan bug map FTTH dan template broadcast"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }
