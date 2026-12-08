@@ -147,4 +147,4 @@ Jika Anda lebih nyaman mengatur container langsung dari `/opt/sentraacs`, beriku
 - **SSL belum terbit pada mode VPS**: pastikan DNS A record domain sudah mengarah ke IP VPS dan proxy orange-cloud Cloudflare dimatikan sementara saat penerbitan pertama, lalu cek log Caddy lewat menu `(8)` di `sudo sentra`.
 
 
-## NB. Kalau bingung / butuh bantuan instalasi bisa gunakan fitur LiveChat pada https://xbill.my.id terhubung langsung dengan saya
+## NB. Kalau bingung / butuh bantuan instalasi bisa gunakan fitur LiveChat pada https://xbill.my.id.
