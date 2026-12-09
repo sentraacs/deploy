@@ -483,6 +483,8 @@ read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
 
 set_env_val "DEPLOY_PROFILE" "${DEPLOY_PROFILE}"
 set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
+set_env_val "DEPLOY_MODE" "${DEPLOY_PROFILE}"
+set_env_val "LOCAL_LAN_IP" "${LAN_IP}"
 
 if [[ "${EUID}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
   if ! command -v snmpd >/dev/null 2>&1; then
@@ -502,16 +504,26 @@ SNMPEOF
   fi
 fi
 
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-  read -r -p "  UFW aktif — izinkan port 80/tcp & 1812,1813/udp otomatis? [Y/n]: " OPEN_UFW
+if command -v ufw >/dev/null 2>&1; then
+  if ufw status 2>/dev/null | grep -q "Status: active"; then
+    read -r -p "  UFW aktif — buka port SSH, Web, RADIUS, CoA & VPN otomatis? [Y/n]: " OPEN_UFW
+  else
+    read -r -p "  Aktifkan Firewall UFW & buka port SSH, Web, RADIUS, CoA & VPN otomatis? [Y/n]: " OPEN_UFW
+  fi
   OPEN_UFW="${OPEN_UFW:-Y}"
   if [[ "${OPEN_UFW,,}" == "y" ]]; then
+    ufw allow 22/tcp >/dev/null 2>&1 || true
     ufw allow 80/tcp >/dev/null 2>&1 || true
     ufw allow 1812/udp >/dev/null 2>&1 || true
     ufw allow 1813/udp >/dev/null 2>&1 || true
+    ufw allow 3799/udp >/dev/null 2>&1 || true
     [[ "${DEPLOY_PROFILE}" == "public-vps" ]] && ufw allow 443/tcp >/dev/null 2>&1 || true
     [[ "${EXTRA_PROFILES}" == *"tr069"* ]] && ufw allow 7547/tcp >/dev/null 2>&1 || true
-    echo -e "  ${GREEN}[OK]${NC} Aturan Firewall UFW diperbarui."
+    [[ "${EXTRA_PROFILES}" == *"vpn-openvpn"* ]] && ufw allow 1194/tcp >/dev/null 2>&1 || true
+    [[ "${EXTRA_PROFILES}" == *"vpn-accel"* ]] && { ufw allow 8443/tcp >/dev/null 2>&1 || true; ufw allow 1701/udp >/dev/null 2>&1 || true; }
+    [[ "${EXTRA_PROFILES}" == *"vpn-wireguard"* ]] && ufw allow 51820/udp >/dev/null 2>&1 || true
+    ufw --force enable >/dev/null 2>&1 || true
+    echo -e "  ${GREEN}[OK]${NC} Firewall UFW aktif dan seluruh port layanan sudah dibuka."
   fi
 fi
 
@@ -601,12 +613,7 @@ fi
 echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
 echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
 echo ""
-echo -e "  2. Setting RADIUS di MikroTik (copy-paste di Terminal Winbox):"
-echo -e "     ${YELLOW}/radius add service=hotspot,ppp address=${LAN_IP} secret=${IN_RAD_SEC} timeout=3s${NC}"
-echo -e "     ${YELLOW}/radius incoming set accept=yes port=3799${NC}"
-echo -e "     ${DIM}*(Aktifkan 'Use RADIUS' di IP -> Hotspot -> Server Profiles)*${NC}"
-echo ""
-echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
-echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
-echo -e "  5. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
+echo -e "  2. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
+echo -e "  3. File Konfigurasi        : ${ENV_FILE}"
+echo -e "  4. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
 echo -e "${GREEN}====================================================================${NC}"

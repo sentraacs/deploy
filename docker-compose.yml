@@ -252,6 +252,8 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APP_PORT: ${APP_PORT:-8080}
       APP_DOMAIN: ${APP_DOMAIN:-}
+      DEPLOY_MODE: ${DEPLOY_MODE:-public-vps}
+      LOCAL_LAN_IP: ${LOCAL_LAN_IP:-}
       INSTALL_TIER: ${INSTALL_TIER:-full}
       DEFAULT_THEME: ${DEFAULT_THEME:-sentra-clean}
       TZ: ${TZ:-Asia/Jakarta}
@@ -382,7 +384,7 @@ services:
       PUID: 1000
       PGID: 1000
       TZ: ${TZ:-Asia/Jakarta}
-      SERVERURL: ${APP_DOMAIN:-auto}
+      SERVERURL: ${VPS_PUBLIC_IP:-auto}
       SERVERPORT: 51820
       PEERS: ${WG_PEERS:-10}
       INTERNAL_SUBNET: ${WG_SUBNET:-10.13.13.0}
