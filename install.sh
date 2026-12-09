@@ -575,6 +575,9 @@ if [[ "${EUID}" -eq 0 ]]; then
   ln -sf "${ROOT_DIR}/sentra-cli.sh" /usr/local/bin/sentra
   printf '[Journal]\nSystemMaxUse=500M\n' > /etc/systemd/journald.conf.d/99-sentraacs.conf
   systemctl restart systemd-journald >/dev/null 2>&1 || true
+  if [[ -f "${ROOT_DIR}/install-updater.sh" ]]; then
+    SENTRAACS_ROOT="${ROOT_DIR}" bash "${ROOT_DIR}/install-updater.sh" >/dev/null 2>&1 || true
+  fi
 fi
 
 echo ""
