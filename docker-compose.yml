@@ -272,10 +272,12 @@ services:
       WAHA_API_KEY: ${WAHA_API_KEY:-sentraacs_waha_internal_key}
       WAHA_SESSION: ${WAHA_SESSION:-default}
       DOCKER_PROXY_URL: ${DOCKER_PROXY_URL:-http://docker-proxy:2375}
+      UPDATE_MANIFEST_URL: ${UPDATE_MANIFEST_URL:-https://raw.githubusercontent.com/sentraacs/deploy/main/release.json}
     volumes:
       - backup_data:/var/lib/sentraacs/backups
       - ovpn_data:/var/lib/sentraacs/ovpn
       - accel_ppp_data:/var/lib/sentraacs/accel-ppp
+      - ./updater:/var/lib/sentraacs/updater
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -392,9 +394,7 @@ services:
 
   openvpn:
     profiles: ["vpn-openvpn"]
-    build:
-      context: ./openvpn
-    image: sentraacs/openvpn:latest
+    image: ghcr.io/sentraacs/openvpn:latest
     container_name: sentraacs-openvpn
     restart: unless-stopped
     mem_limit: 96m
@@ -419,9 +419,7 @@ services:
 
   accel-ppp:
     profiles: ["vpn-accel"]
-    build:
-      context: ./accel-ppp
-    image: sentraacs/accel-ppp:latest
+    image: ghcr.io/sentraacs/accel-ppp:latest
     container_name: sentraacs-accel-ppp
     restart: unless-stopped
     mem_limit: 128m
