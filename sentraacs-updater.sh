@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# SentraACS Host Updater Daemon (Deploy Repo Edition)
+# Runs on host via systemd so replacing sentraacs-app container never aborts updates.
+
+ROOT_DIR="${SENTRAACS_ROOT:-/opt/sentraacs}"
+COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
+ENV_FILE="${ROOT_DIR}/.env"
+UPDATER_DIR="${ROOT_DIR}/updater"
+TRIGGER_FILE="${UPDATER_DIR}/trigger.json"
+ACTIVE_FILE="${UPDATER_DIR}/active.json"
+STATUS_FILE="${UPDATER_DIR}/status.json"
+HEARTBEAT_FILE="${UPDATER_DIR}/heartbeat"
+LOG_FILE="${UPDATER_DIR}/last-run.log"
+
+mkdir -p "${UPDATER_DIR}"
+chmod 777 "${UPDATER_DIR}"
+
+get_env_val() {
+  local key="$1"
+  local fallback="$2"
+  if [[ -f "${ENV_FILE}" ]]; then
+    local val
+    val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n1 | cut -d'=' -f2- | tr -d '\r' || true)"
+    if [[ -n "${val}" ]]; then
+      echo "${val}"
+      return
+    fi
+  fi
+  echo "${fallback}"
+}
+
+set_env_val() {
+  local key="$1"
+  local val="$2"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    touch "${ENV_FILE}"
+  fi
+  if grep -qE "^${key}=" "${ENV_FILE}"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "${ENV_FILE}"
+  else
+    echo "${key}=${val}" >> "${ENV_FILE}"
+  fi
+}
+
+build_profile_args() {
+  local deploy_mode extra_profiles
+  deploy_mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+  extra_profiles="$(get_env_val "EXTRA_PROFILES" "radius")"
+  local args=(--profile "${deploy_mode}")
+  IFS=',' read -ra list <<< "${extra_profiles}"
+  for p in "${list[@]}"; do
+    p="$(echo "${p}" | tr -d '[:space:]')"
+    [[ -n "${p}" ]] && args+=(--profile "${p}")
+  done
+  echo "${args[*]}"
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "${s}"
+}
+
+write_status() {
+  local state="$1"
+  local trigger_id="$2"
+  local from_ver="$3"
+  local target_ver="$4"
+  local source="$5"
+  local msg="$6"
+  local started_at="$7"
+  local finished_at="${8:-}"
+  local logs_tail=""
+  if [[ -f "${LOG_FILE}" && "${state}" == "failed" ]]; then
+    logs_tail="$(tail -n 25 "${LOG_FILE}" 2>/dev/null || true)"
+  fi
+
+  local now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [[ -z "${started_at}" ]] && started_at="${now}"
+
+  local tmp="${STATUS_FILE}.tmp"
+  cat > "${tmp}" <<EOF
+{
+  "state": "$(json_escape "${state}")",
+  "trigger_id": "$(json_escape "${trigger_id}")",
+  "from_version": "$(json_escape "${from_ver}")",
+  "target_version": "$(json_escape "${target_ver}")",
+  "source": "$(json_escape "${source}")",
+  "message": "$(json_escape "${msg}")",
+  "logs": "$(json_escape "${logs_tail}")",
+  "started_at": "$(json_escape "${started_at}")",
+  "finished_at": "$(json_escape "${finished_at}")",
+  "updated_at": "${now}"
+}
+EOF
+  chmod 664 "${tmp}" 2>/dev/null || true
+  mv -f "${tmp}" "${STATUS_FILE}"
+}
+
+read_trigger_field() {
+  local file="$1"
+  local field="$2"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" "$field" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        print(json.load(f).get(sys.argv[2], ""))
+except Exception:
+    print("")
+PY
+    return
+  fi
+  grep -oE "\"${field}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$file" 2>/dev/null | head -n1 | sed -E 's/.*"([^"]*)"$/\1/' || true
+}
+
+execute_update() {
+  local tid target_ver source started_at from_ver prof_str
+  tid="$(read_trigger_field "${ACTIVE_FILE}" "id")"
+  target_ver="$(read_trigger_field "${ACTIVE_FILE}" "target_version")"
+  source="$(read_trigger_field "${ACTIVE_FILE}" "source")"
+  started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  from_ver="$(docker exec sentraacs-app sh -c 'echo "${APP_VERSION:-unknown}"' 2>/dev/null || echo "unknown")"
+
+  local prof_override
+  prof_override="$(get_env_val "UPDATER_COMPOSE_PROFILES" "")"
+  if [[ -n "${prof_override}" ]]; then
+    local args=()
+    for p in ${prof_override}; do
+      args+=(--profile "${p}")
+    done
+    prof_str="${args[*]}"
+  else
+    prof_str="$(build_profile_args)"
+  fi
+
+  local tag="latest"
+  if [[ -n "${target_ver}" && "${target_ver}" != "latest" ]]; then
+    tag="v${target_ver#v}"
+  fi
+
+  : > "${LOG_FILE}"
+  write_status "pulling" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Mengunduh image SentraACS ${tag}..." "${started_at}" ""
+
+  cd "${ROOT_DIR}"
+  set_env_val "SENTRAACS_VERSION" "${tag}"
+
+  local pull_ok=0
+  # shellcheck disable=SC2086
+  if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable sentraacs-app >>"${LOG_FILE}" 2>&1; then
+    pull_ok=1
+  elif [[ "${tag}" != "latest" ]]; then
+    echo "[Updater] Tag ${tag} belum tersedia, mencoba latest..." >>"${LOG_FILE}"
+    set_env_val "SENTRAACS_VERSION" "latest"
+    # shellcheck disable=SC2086
+    if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable sentraacs-app >>"${LOG_FILE}" 2>&1; then
+      pull_ok=1
+    fi
+  fi
+
+  local update_ok=0
+  if [[ "${pull_ok}" -eq 1 ]]; then
+    write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Me-restart container sentraacs-app..." "${started_at}" ""
+    # shellcheck disable=SC2086
+    if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps sentraacs-app >>"${LOG_FILE}" 2>&1; then
+      update_ok=1
+    fi
+  fi
+
+  if [[ "${update_ok}" -ne 1 ]]; then
+    local fin
+    fin="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    write_status "failed" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Gagal mengunduh/menjalankan container sentraacs-app. Lihat log." "${started_at}" "${fin}"
+    rm -f "${ACTIVE_FILE}"
+    return
+  fi
+
+  write_status "verifying" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Memverifikasi kesehatan container sentraacs-app..." "${started_at}" ""
+
+  local healthy=0
+  for _ in $(seq 1 45); do
+    local st
+    st="$(docker inspect --format '{{.State.Health.Status}}' sentraacs-app 2>/dev/null || echo "starting")"
+    if [[ "${st}" == "healthy" ]]; then
+      healthy=1
+      break
+    fi
+    sleep 2
+  done
+
+  local fin
+  fin="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ "${healthy}" -eq 1 ]]; then
+    docker builder prune -f --filter "until=24h" >/dev/null 2>&1 || true
+    write_status "success" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Pembaruan ke v${target_ver} selesai dan container sehat." "${started_at}" "${fin}"
+  else
+    docker logs --tail 25 sentraacs-app >>"${LOG_FILE}" 2>&1 || true
+    write_status "failed" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Container sentraacs-app belum sehat setelah 90 detik." "${started_at}" "${fin}"
+  fi
+
+  rm -f "${ACTIVE_FILE}"
+}
+
+echo "[sentraacs-updater] Watching ${UPDATER_DIR}"
+while true; do
+  date +%s > "${HEARTBEAT_FILE}.tmp"
+  chmod 664 "${HEARTBEAT_FILE}.tmp" 2>/dev/null || true
+  mv -f "${HEARTBEAT_FILE}.tmp" "${HEARTBEAT_FILE}"
+
+  if [[ -f "${TRIGGER_FILE}" ]]; then
+    mv -f "${TRIGGER_FILE}" "${ACTIVE_FILE}"
+    execute_update || true
+  fi
+
+  sleep 5
+done
+
