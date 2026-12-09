@@ -251,6 +251,7 @@ services:
       APP_NAME: ${APP_NAME:-SentraACS}
       APP_ENV: ${APP_ENV:-production}
       APP_PORT: ${APP_PORT:-8080}
+      APP_DOMAIN: ${APP_DOMAIN:-}
       INSTALL_TIER: ${INSTALL_TIER:-full}
       DEFAULT_THEME: ${DEFAULT_THEME:-sentra-clean}
       TZ: ${TZ:-Asia/Jakarta}
@@ -305,6 +306,7 @@ services:
     logging: *default-logging
     environment:
       APP_DOMAIN: ${APP_DOMAIN:-:80}
+      CADDY_ADDRESS: ${CADDY_ADDRESS:-${APP_DOMAIN:-:80}}
       TZ: ${TZ:-Asia/Jakarta}
     ports:
       - "${APP_HTTP_PORT:-80}:80"

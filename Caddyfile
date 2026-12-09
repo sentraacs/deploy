@@ -1,4 +1,4 @@
-{$APP_DOMAIN::80} {
+{$CADDY_ADDRESS::80} {
     encode zstd gzip
 
     request_body {

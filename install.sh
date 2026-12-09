@@ -399,8 +399,18 @@ case "${MODE_CHOICE}" in
     fi
     ;;
   3)
-    DEPLOY_PROFILE="local-cloudflare"
+    DEPLOY_PROFILE="local-lan,local-cloudflare"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    set_env_val "CADDY_ADDRESS" ":80"
+    read -r -p "  Domain publik Cloudflare Tunnel (mis. billing.ispanda.com, opsional): " CF_DOMAIN
+    CF_DOMAIN="${CF_DOMAIN#https://}"
+    CF_DOMAIN="${CF_DOMAIN#http://}"
+    CF_DOMAIN="${CF_DOMAIN%/}"
+    if [[ -n "${CF_DOMAIN}" ]]; then
+      set_env_val "APP_DOMAIN" "${CF_DOMAIN}"
+    else
+      set_env_val "APP_DOMAIN" ":80"
+    fi
     read -r -p "  Masukkan CLOUDFLARE_TUNNEL_TOKEN: " CF_TOKEN
     [[ -n "${CF_TOKEN}" ]] && set_env_val "CLOUDFLARE_TUNNEL_TOKEN" "${CF_TOKEN}"
     ;;
@@ -553,7 +563,17 @@ echo ""
 echo -e "${GREEN}====================================================================${NC}"
 echo -e "${WHITE}  INSTALASI SELESAI — SIAP PAKAI (TERIMA BERES)${NC}"
 echo -e "${GREEN}====================================================================${NC}"
-echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
+if [[ "${DEPLOY_PROFILE}" == *"local-cloudflare"* ]]; then
+  if [[ -n "${CF_DOMAIN:-}" ]]; then
+    echo -e "  1. Dashboard & Portal Publik : ${CYAN}https://${CF_DOMAIN}${NC}"
+    echo -e "     Akses Lokal (LAN)         : ${CYAN}http://${LAN_IP}${NC}"
+  else
+    echo -e "  1. Dashboard Admin / Kasir   : ${CYAN}http://${LAN_IP}${NC}"
+  fi
+  echo -e "     Target Service Cloudflare : ${WHITE}http://sentraacs-app:8080${NC}"
+else
+  echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
+fi
 echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
 echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
 echo ""
