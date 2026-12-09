@@ -1,13 +1,12 @@
 {
-  "latest_version": "1.2.4",
-  "released_at": "2026-12-09T02:45:00Z",
+  "latest_version": "1.2.4a",
+  "released_at": "2026-12-09T04:25:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Perbaikan pull image GHCR untuk Accel-PPP (SSTP/L2TP) & OpenVPN di Server & Engine",
-    "FCM Web Push Notification, Live Chat CS 2 arah + Telegram Forum Topics (khusus Pro Max)",
-    "Identitas pengirim CS yang bisa dikonfigurasi, pemetaan akun Telegram & deduplikasi webhook",
-    "Script NAS MikroTik dinamis per brand, firewall isolir tanpa WebProxy & konfirmasi Uninstall NAS"
+    "Perbaikan bug VPN (Accel-PPP / OpenVPN) & dukungan penuh Cloudflare Tunnel untuk server lokal",
+    "Konfigurasi SNMP host (snmpd) otomatis & fallback metrik Disk/Uptime/Load di Server & Engine",
+    "Peringatan otomatis URL lokal/private pada tautan bayar & webhook Payment Gateway"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

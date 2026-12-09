@@ -342,18 +342,18 @@ IN_ADMIN_NAME="${IN_ADMIN_NAME:-Superadmin}"
 read -r -p "  Email Admin [admin@local.lan]: " IN_ADMIN_EMAIL
 IN_ADMIN_EMAIL="${IN_ADMIN_EMAIL:-admin@local.lan}"
 while true; do
-  read -r -s -p "  Password Admin (min. 12 karakter, kosongkan untuk acak aman): " IN_ADMIN_PASS
+  read -r -s -p "  Password Admin (min. 8 karakter, kosongkan untuk acak aman): " IN_ADMIN_PASS
   echo ""
   if [[ -z "${IN_ADMIN_PASS}" ]]; then
     IN_ADMIN_PASS="$(gen_secret | cut -c1-14)"
     echo -e "  ${GREEN}[OK]${NC} Password acak dibuat: ${YELLOW}${IN_ADMIN_PASS}${NC}"
     break
   fi
-  if [[ ${#IN_ADMIN_PASS} -lt 12 ]]; then
-    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu pendek (${#IN_ADMIN_PASS} karakter). Wajib minimal 12 karakter."
+  if [[ ${#IN_ADMIN_PASS} -lt 8 ]]; then
+    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu pendek (${#IN_ADMIN_PASS} karakter). Wajib minimal 8 karakter."
     continue
   fi
-  if [[ "${IN_ADMIN_PASS}" == "ChangeMe123!" || "${IN_ADMIN_PASS,,}" == "admin1234567" || "${IN_ADMIN_PASS,,}" == "password1234" ]]; then
+  if [[ "${IN_ADMIN_PASS}" == "ChangeMe123!" || "${IN_ADMIN_PASS,,}" == "admin123" || "${IN_ADMIN_PASS,,}" == "password" ]]; then
     echo -e "  ${YELLOW}[WARN]${NC} Password terlalu umum. Gunakan kombinasi lain."
     continue
   fi
@@ -484,6 +484,24 @@ read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
 set_env_val "DEPLOY_PROFILE" "${DEPLOY_PROFILE}"
 set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
 
+if [[ "${EUID}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
+  if ! command -v snmpd >/dev/null 2>&1; then
+    run_with_spinner "Memasang agent SNMP host (snmpd)..." \
+      env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq snmpd >/dev/null 2>&1 || true
+  fi
+  if command -v snmpd >/dev/null 2>&1; then
+    mkdir -p /etc/snmp
+    cat > /etc/snmp/snmpd.conf <<'SNMPEOF'
+agentAddress udp:161
+rocommunity sentraacs_ro 127.0.0.1
+rocommunity sentraacs_ro 172.16.0.0/12
+includeAllDisks 10%
+SNMPEOF
+    systemctl enable snmpd >/dev/null 2>&1 || true
+    systemctl restart snmpd >/dev/null 2>&1 || true
+  fi
+fi
+
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
   read -r -p "  UFW aktif — izinkan port 80/tcp & 1812,1813/udp otomatis? [Y/n]: " OPEN_UFW
   OPEN_UFW="${OPEN_UFW:-Y}"
@@ -516,8 +534,8 @@ if [[ "${CONFIRM_RUN,,}" != "y" ]]; then
   exit 0
 fi
 
-PROFILE_ARGS=(--profile "${DEPLOY_PROFILE}")
-IFS=',' read -ra P_LIST <<< "${EXTRA_PROFILES}"
+PROFILE_ARGS=()
+IFS=',' read -ra P_LIST <<< "${DEPLOY_PROFILE},${EXTRA_PROFILES}"
 for p in "${P_LIST[@]}"; do
   p="$(echo "${p}" | tr -d '[:space:]')"
   [[ -n "${p}" ]] && PROFILE_ARGS+=(--profile "${p}")
