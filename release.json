@@ -1,12 +1,13 @@
 {
-  "latest_version": "1.2.4a",
-  "released_at": "2026-12-09T04:25:00Z",
+  "latest_version": "1.2.4b",
+  "released_at": "2026-12-09T20:45:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Perbaikan bug VPN (Accel-PPP / OpenVPN) & dukungan penuh Cloudflare Tunnel untuk server lokal",
-    "Konfigurasi SNMP host (snmpd) otomatis & fallback metrik Disk/Uptime/Load di Server & Engine",
-    "Peringatan otomatis URL lokal/private pada tautan bayar & webhook Payment Gateway"
+    "Perbaikan bug lisensi reset ke Read-Only saat update CLI/container (host fingerprint persistent)",
+    "Logo resmi 6 provider Payment Gateway (iPaymu, Midtrans, TriPay, Xendit, DOKU, Duitku)",
+    "Perbaikan tambah pengguna (Invalid user payload) & RADIUS require-message-auth=yes untuk FreeRADIUS 3.2",
+    "Mode LAN Langsung (Tanpa VPN) pada Router/NAS & dukungan penuh Cloudflare Tunnel"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

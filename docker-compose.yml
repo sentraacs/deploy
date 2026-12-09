@@ -281,6 +281,8 @@ services:
       - ovpn_data:/var/lib/sentraacs/ovpn
       - accel_ppp_data:/var/lib/sentraacs/accel-ppp
       - ./updater:/var/lib/sentraacs/updater
+      - /etc/machine-id:/host/etc/machine-id:ro
+      - /sys/class/net:/host/sys/class/net:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
