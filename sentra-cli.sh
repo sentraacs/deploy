@@ -3,7 +3,7 @@ set -uo pipefail
 
 # ==============================================================================
 # SentraACS Control Panel CLI (command: sentra)
-# Interactive terminal management inspired by aaPanel CLI (bt)
+# Interactive terminal management for SentraACS
 # ==============================================================================
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then

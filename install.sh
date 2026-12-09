@@ -571,6 +571,9 @@ if [[ "${DEPLOY_PROFILE}" == *"local-cloudflare"* ]]; then
     echo -e "  1. Dashboard Admin / Kasir   : ${CYAN}http://${LAN_IP}${NC}"
   fi
   echo -e "     Target Service Cloudflare : ${WHITE}http://sentraacs-app:8080${NC}"
+elif [[ "${DEPLOY_PROFILE}" == "public-vps" && -n "${DOMAIN_VAL:-}" && "${DOMAIN_VAL}" != ":80" ]]; then
+  echo -e "  1. Dashboard Admin / Kasir : ${CYAN}https://${DOMAIN_VAL}${NC}"
+  echo -e "     ${DIM}*(Jika memakai Cloudflare Proxy / awan oranye, wajib set SSL/TLS ke Full (Strict) agar tidak redirect loop)*${NC}"
 else
   echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
 fi
@@ -582,7 +585,7 @@ echo -e "     ${YELLOW}/radius add service=hotspot,ppp address=${LAN_IP} secret=
 echo -e "     ${YELLOW}/radius incoming set accept=yes port=3799${NC}"
 echo -e "     ${DIM}*(Aktifkan 'Use RADIUS' di IP -> Hotspot -> Server Profiles)*${NC}"
 echo ""
-echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC} (gaya aaPanel bt)"
+echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
 echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
 echo -e "  5. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
 echo -e "${GREEN}====================================================================${NC}"
