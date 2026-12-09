@@ -6,6 +6,14 @@ set -uo pipefail
 # Interactive terminal management for SentraACS
 # ==============================================================================
 
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  if command -v sudo >/dev/null 2>&1; then
+    exec sudo -E "$0" "$@"
+  fi
+  echo "[ERROR] Jalankan perintah 'sentra' sebagai root atau gunakan 'sudo sentra'." >&2
+  exit 1
+fi
+
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   RED='\033[1;31m'
   GREEN='\033[1;32m'
@@ -454,8 +462,12 @@ action_uninstall() {
     read -r -p "$(echo -e "${YELLOW}Hapus folder instalasi '${ROOT_DIR}' sekarang? [Y/n]: ${NC}")" rm_dir
     rm_dir="${rm_dir:-Y}"
     if [[ "${rm_dir,,}" == "y" ]]; then
-      rm -rf "${ROOT_DIR}"
-      echo -e "${GREEN}[OK] Direktori ${ROOT_DIR} dihapus.${NC}"
+      if rm -rf "${ROOT_DIR}"; then
+        echo -e "${GREEN}[OK] Direktori ${ROOT_DIR} dihapus.${NC}"
+      else
+        echo -e "${RED}[GAGAL] Tidak dapat menghapus ${ROOT_DIR}. Pastikan dijalankan sebagai root/sudo.${NC}"
+        exit 1
+      fi
     fi
   fi
 
