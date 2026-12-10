@@ -4,7 +4,8 @@
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Perbaikan routing subnet VPN antar-container (OpenVPN 10.240.20.0/24 & Accel-PPP SSTP/L2TP 10.240.21.0/24) agar API & SNMP router langsung Online",
+    "Perbaikan routing subnet VPN antar-container (OpenVPN 10.240.20.0/24, SSTP/L2TP 10.240.21.0/24 & WireGuard 10.13.13.0/24) agar API & SNMP router langsung Online",
+    "Dukungan penuh WireGuard otomatis (sinkronisasi peer wg0.conf, keygen X25519 & script MikroTik siap copy-paste)",
     "Hapus parameter use-peer-dns pada script SSTP/L2TP/OpenVPN MikroTik agar tidak error bad parameter",
     "Penyesuaian image MongoDB otomatis pada STB Armbian / x86 non-AVX (mongo:4.4) dan x86 AVX (mongo:7)",
     "Perbaikan bug lisensi reset ke Read-Only saat update CLI/container & logo 6 provider Payment Gateway"

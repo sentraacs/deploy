@@ -169,6 +169,8 @@ services:
     container_name: sentraacs-freeradius
     restart: unless-stopped
     mem_limit: 128m
+    cap_add:
+      - NET_ADMIN
     logging: *default-logging
     environment:
       POSTGRES_HOST: postgres
@@ -288,6 +290,7 @@ services:
       - ovpn_data:/var/lib/sentraacs/ovpn
       - accel_ppp_data:/var/lib/sentraacs/accel-ppp
       - ./updater:/var/lib/sentraacs/updater
+      - wg_data:/var/lib/sentraacs/wg
       - /etc/machine-id:/host/etc/machine-id:ro
       - /sys/class/net:/host/sys/class/net:ro
     extra_hosts:
@@ -404,8 +407,10 @@ services:
     volumes:
       - wg_data:/config
     networks:
-      - sentra_internal
-      - sentra_edge
+      sentra_internal: {}
+      sentra_edge: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.6
 
   openvpn:
     profiles: ["vpn-openvpn"]
