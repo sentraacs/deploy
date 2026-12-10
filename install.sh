@@ -486,6 +486,18 @@ set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
 set_env_val "DEPLOY_MODE" "${DEPLOY_PROFILE}"
 set_env_val "LOCAL_LAN_IP" "${LAN_IP}"
 
+ARCH_NAME="$(uname -m 2>/dev/null || echo x86_64)"
+MONGO_IMG="mongo:7"
+if [[ "${ARCH_NAME}" == arm* || "${ARCH_NAME}" == aarch64* ]]; then
+  MONGO_IMG="mongo:4.4"
+elif ! grep -qw 'avx' /proc/cpuinfo 2>/dev/null; then
+  MONGO_IMG="mongo:4.4"
+fi
+set_env_val "MONGO_IMAGE" "${MONGO_IMG}"
+if [[ "${EXTRA_PROFILES}" == *"tr069"* && "${MONGO_IMG}" == "mongo:4.4" ]]; then
+  echo -e "  ${CYAN}[INFO]${NC} CPU/Arsitektur (${ARCH_NAME}) memakai ${WHITE}mongo:4.4${NC} untuk kompatibilitas STB Armbian / x86 non-AVX."
+fi
+
 if [[ "${EUID}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
   if ! command -v snmpd >/dev/null 2>&1; then
     run_with_spinner "Memasang agent SNMP host (snmpd)..." \
