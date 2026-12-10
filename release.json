@@ -1,13 +1,13 @@
 {
-  "latest_version": "1.2.4c",
-  "released_at": "2026-12-10T01:25:00Z",
+  "latest_version": "1.2.4d",
+  "released_at": "2026-12-10T02:00:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Penyesuaian image MongoDB otomatis pada STB Armbian / x86 non-AVX (mongo:4.4) dan x86 AVX (mongo:7) serta healthcheck lebih stabil",
-    "Perbaikan bug lisensi reset ke Read-Only saat update CLI/container (host fingerprint persistent)",
-    "Logo resmi 6 provider Payment Gateway (iPaymu, Midtrans, TriPay, Xendit, DOKU, Duitku)",
-    "Perbaikan tambah pengguna, RADIUS require-message-auth=yes & mode LAN Langsung"
+    "Perbaikan routing subnet VPN antar-container (OpenVPN 10.240.20.0/24 & Accel-PPP SSTP/L2TP 10.240.21.0/24) agar API & SNMP router langsung Online",
+    "Hapus parameter use-peer-dns pada script SSTP/L2TP/OpenVPN MikroTik agar tidak error bad parameter",
+    "Penyesuaian image MongoDB otomatis pada STB Armbian / x86 non-AVX (mongo:4.4) dan x86 AVX (mongo:7)",
+    "Perbaikan bug lisensi reset ke Read-Only saat update CLI/container & logo 6 provider Payment Gateway"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

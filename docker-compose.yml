@@ -12,6 +12,10 @@ networks:
     internal: true
   sentra_acs_access:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.20.0/24
+          gateway: 172.29.20.1
 
 volumes:
   pg_data:
@@ -181,8 +185,9 @@ services:
       postgres:
         condition: service_healthy
     networks:
-      - sentra_internal
-      - sentra_acs_access
+      sentra_internal: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.3
 
   # ----------------------------------------------------------------------------
   # WhatsApp HTTP API (WAHA NOWEB — Built-in Container, Zero Host Ports)
@@ -246,6 +251,8 @@ services:
     container_name: sentraacs-app
     restart: unless-stopped
     mem_limit: 512m
+    cap_add:
+      - NET_ADMIN
     logging: *default-logging
     environment:
       APP_NAME: ${APP_NAME:-SentraACS}
@@ -289,8 +296,10 @@ services:
       postgres:
         condition: service_healthy
     networks:
-      - sentra_internal
-      - sentra_edge
+      sentra_internal: {}
+      sentra_edge: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.4
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/health || exit 1"]
       interval: 15s
@@ -419,9 +428,10 @@ services:
     volumes:
       - ovpn_data:/etc/openvpn
     networks:
-      - sentra_internal
-      - sentra_edge
-      - sentra_acs_access
+      sentra_internal: {}
+      sentra_edge: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.2
 
   accel-ppp:
     profiles: ["vpn-accel"]
@@ -448,6 +458,7 @@ services:
     volumes:
       - accel_ppp_data:/etc/accel-ppp
     networks:
-      - sentra_internal
-      - sentra_edge
-      - sentra_acs_access
+      sentra_internal: {}
+      sentra_edge: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.5
