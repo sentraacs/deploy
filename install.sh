@@ -575,7 +575,7 @@ if [[ "${EUID}" -eq 0 ]]; then
   fi
 fi
 
-echo ""
+clear 2>/dev/null || true
 echo -e "${GREEN}====================================================================${NC}"
 echo -e "${WHITE}  INSTALASI SELESAI — SIAP PAKAI (TERIMA BERES)${NC}"
 echo -e "${GREEN}====================================================================${NC}"
