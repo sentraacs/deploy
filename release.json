@@ -1,14 +1,10 @@
 {
-  "latest_version": "1.2.4d",
-  "released_at": "2026-12-10T02:00:00Z",
+  "latest_version": "1.2.5",
+  "released_at": "2026-12-13T06:30:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
-    "Perbaikan routing subnet VPN antar-container (OpenVPN 10.240.20.0/24, SSTP/L2TP 10.240.21.0/24 & WireGuard 10.13.13.0/24) agar API & SNMP router langsung Online",
-    "Dukungan penuh WireGuard otomatis (sinkronisasi peer wg0.conf, keygen X25519 & script MikroTik siap copy-paste)",
-    "Hapus parameter use-peer-dns pada script SSTP/L2TP/OpenVPN MikroTik agar tidak error bad parameter",
-    "Penyesuaian image MongoDB otomatis pada STB Armbian / x86 non-AVX (mongo:4.4) dan x86 AVX (mongo:7)",
-    "Perbaikan bug lisensi reset ke Read-Only saat update CLI/container & logo 6 provider Payment Gateway"
+    "Optimalisasi Doku dan perbaikan bug"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

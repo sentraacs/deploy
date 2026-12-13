@@ -292,7 +292,7 @@ services:
       - ./updater:/var/lib/sentraacs/updater
       - wg_data:/var/lib/sentraacs/wg
       - /etc/machine-id:/host/etc/machine-id:ro
-      - /sys/class/net:/host/sys/class/net:ro
+      - /sys:/host/sys:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

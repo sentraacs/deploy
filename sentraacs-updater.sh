@@ -150,6 +150,16 @@ execute_update() {
   write_status "pulling" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Mengunduh image SentraACS ${tag}..." "${started_at}" ""
 
   cd "${ROOT_DIR}"
+  if [[ -d "${ROOT_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
+    git -C "${ROOT_DIR}" pull --ff-only >>"${LOG_FILE}" 2>&1 || true
+  else
+    local tmp_compose="${ROOT_DIR}/docker-compose.yml.tmp"
+    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.yml" -o "${tmp_compose}" 2>>"${LOG_FILE}" && [[ -s "${tmp_compose}" ]]; then
+      mv -f "${tmp_compose}" "${COMPOSE_FILE}"
+    else
+      rm -f "${tmp_compose}"
+    fi
+  fi
   set_env_val "SENTRAACS_VERSION" "${tag}"
 
   local pull_ok=0
