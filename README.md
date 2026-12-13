@@ -34,69 +34,62 @@ curl -fsSL https://raw.githubusercontent.com/sentraacs/deploy/main/install.sh | 
 
 Installer akan otomatis menyalin berkas konfigurasi ke `/opt/sentraacs` dan memandu Anda melewati lima tahap.
 
-### Langkah 1/5 — Pemeriksaan Sistem & Hardware
+### Langkah 1/5: Pemeriksaan Sistem, Arsitektur & Lingkungan Jaringan
 
-Script akan mengecek versi OS, jumlah core CPU, kapasitas RAM, ruang disk kosong, keberadaan Docker + Compose v2, serta apakah port `80/tcp`, `1812/udp`, `1813/udp`, dan `8080/tcp` sedang dipakai proses lain.
+Script akan otomatis mendeteksi:
+- Versi OS, arsitektur prosesor (`ARM`/Armbian atau `x86_64`), jumlah core CPU, kapasitas RAM, dan ruang disk kosong.
+- Kondisi jaringan host: **VPS IP Dedicated**, **VPS under NAT**, atau **Perangkat Lokal (LAN)**, lalu memberi rekomendasi mode akses terbaik (Domain + Cloudflare DNS untuk VPS Dedicated, atau Cloudflare Tunnel untuk VPS under NAT dan Perangkat Lokal).
+- Keberadaan Docker + Compose v2 serta port `80/tcp`, `1812/udp`, `1813/udp`, dan `8080/tcp`.
 
-Jika Docker belum terpasang, installer akan merekomendasikan pemasangan otomatis. Bila RAM terdeteksi di bawah 2 GB, installer akan otomatis menyarankan Mode Ringan/lite dan menanyakan apakah ingin dibuatkan `/swapfile` 2 GB.
+Jika Docker belum terpasang, installer akan merekomendasikan pemasangan otomatis. Bila RAM terdeteksi di bawah 2 GB, installer akan otomatis menyarankan Mode Ringan/Lite dan menanyakan apakah ingin dibuatkan `/swapfile` 2 GB.
 
 ![Installer Langkah 1 Pemeriksaan Hardware](docs/images/02-wizard-step1-hardware.png)
 
-### Langkah 2/5 — Pilih Mode Deployment & Paket Layanan
+### Langkah 2/5: Pilih Mode Deployment & Paket Layanan
 
-Di tahap ini Anda memilih cara server akan diakses:
+Di tahap ini Anda memilih cara server akan diakses (default otomatis disesuaikan dengan hasil deteksi Langkah 1):
 
-1. **STB / Mini PC / Server Lokal LAN**: untuk server di jaringan lokal yang hanya diakses lewat IP LAN.
-2. **VPS Public + SSL HTTPS**: untuk server ber-IP publik dengan domain. Caddy akan handle urusan SSL secara otomatis.
-3. **Server Lokal + Cloudflare Tunnel**: untuk server di rumah/kantor tanpa IP publik yang tetap ingin diakses dari luar lewat domain Cloudflare.
-4. **Server Lokal + WireGuard Relay**: untuk meneruskan trafik dari server lokal melalui VPS relay.
+1. **Perangkat Lokal LAN (STB / Mini PC / VM Lokal)**: diakses lewat IP LAN, dengan RADIUS siap pakai via jaringan lokal.
+2. **VPS IP Dedicated + Domain HTTPS**: untuk server ber-IP publik dedicated dengan domain (Cloudflare DNS atau DNS langsung). Caddy menerbitkan SSL secara otomatis.
+3. **Cloudflare Tunnel (Perangkat Lokal atau VPS under NAT)**: untuk perangkat lokal maupun VPS NAT tanpa IP publik dedicated, tetap dapat diakses lewat domain Cloudflare dengan opsi RADIUS via LAN.
+4. **Perangkat Lokal + WireGuard Relay**: untuk meneruskan trafik dari server lokal melalui VPS relay.
 
-Setelah memilih mode jaringan, pilih paket layanan (**Mode Ringan/Lite 1 GB** atau **Mode Full**). Installer juga memeriksa modul kernel untuk WireGuard, OpenVPN, dan Accel-PPP agar layanan VPN yang dipilih benar-benar didukung oleh kernel VPS Anda.
+Setelah memilih mode jaringan, pilih paket layanan (**Mode Ringan/Lite 1 GB** atau **Mode Full**).
 
 ![Installer Langkah 2 Pilih Mode Deployment](docs/images/03-wizard-step2-mode.png)
 
-### Langkah 3/5 & 4/5 — Akun Superadmin & Konfigurasi Jaringan
+### Langkah 3/5 & 4/5: Kredensial Otomatis & Konfigurasi Layanan
 
-- Pada **Langkah 3/5**, masukkan nama ISP/usaha (`APP_NAME`), username Superadmin (default `admin`), nama tampilan, dan password login minimal 8 karakter.
-- Pada **Langkah 4/5**, tentukan domain (bila mode VPS HTTPS) atau IP LAN, alamat bind FreeRADIUS (`RADIUS_BIND_IP`), RADIUS Secret, serta apakah ingin mengaktifkan layanan tambahan seperti TR-069, WAHA, atau VPN.
+- Pada **Langkah 3/5**, nama aplikasi (`SentraACS`), zona waktu (`Asia/Jakarta`), username (`admin`), email (`admin@sentraacs.local`), dan password Superadmin dibuat otomatis secara aman tanpa perlu input manual.
+- Pada **Langkah 4/5**, tentukan domain (bila mode VPS HTTPS) atau IP LAN dan alamat bind FreeRADIUS (`RADIUS_BIND_IP=0.0.0.0` agar RADIUS via LAN langsung aktif). RADIUS Secret juga dibuat otomatis secara acak. Jika memilih **Mode Full**, Anda dapat memilih mengaktifkan layanan tambahan **GenieACS TR-069** dan **WAHA (WhatsApp)**. Server VPN tidak diaktifkan saat instalasi dan dapat dinyalakan mandiri nanti melalui menu web **Server & Engine**.
 
-### Langkah 5/5 — Eksekusi & Ringkasan Selesai
+### Langkah 5/5: Eksekusi & Ringkasan Selesai
 
 Installer akan menulis file `/opt/sentraacs/.env`, menarik image terbaru, menjalankan migrasi database PostgreSQL, lalu memasang perintah global `sentra`.
 
-Begitu semua container berstatus sehat (`healthy`), layar akhir menampilkan alamat login dashboard dan dua baris perintah MikroTik yang tinggal Anda salin.
+Begitu semua container berstatus sehat (`healthy`), layar akhir menampilkan alamat login dashboard serta username dan password Superadmin yang dibuat otomatis.
 
-![Installer Langkah 5 Selesai dan Snippet MikroTik](docs/images/04-wizard-step5-selesai.png)
+![Installer Langkah 5 Selesai](docs/images/04-wizard-step5-selesai.png)
 
 ---
 
 ## Langkah Pertama Setelah Terpasang
 
-### 1. Hubungkan MikroTik ke FreeRADIUS
+### 1. Buka Dashboard Web
 
-Buka Winbox lalu masuk ke menu **New Terminal**, tempel perintah yang muncul di layar akhir instalasi (sesuaikan IP dan secret milik server Anda):
+Akses alamat yang ditampilkan installer melalui browser (misalnya `https://billing.isp-anda.id` atau `http://192.168.1.10`), lalu login menggunakan username (`admin`) dan password acak yang ditampilkan di akhir instalasi.
 
-```routeros
-/radius add service=hotspot,ppp address=IP_SERVER_SENTRA secret=RADIUS_SECRET_ANDA timeout=3s
-/radius incoming set accept=yes port=3799
-```
-
-Setelah itu aktifkan autentikasi RADIUS di sisi layanan MikroTik:
-- **Hotspot**: buka `IP -> Hotspot -> Server Profiles`, pilih profil aktif, lalu centang `Use RADIUS` di tab **RADIUS**.
-- **PPPoE**: buka `PPP -> Secrets -> PPP Authentication & Accounting`, lalu centang `Use RADIUS` dan `Accounting`.
-
-Jika nanti Anda lupa RADIUS Secret atau ingin melihat ulang perintah di atas, jalankan `sudo sentra` lalu pilih menu `(14)`.
-
-### 2. Buka Dashboard Web
-
-Akses alamat yang ditampilkan installer melalui browser (misalnya `https://billing.isp-anda.id` atau `http://10.10.10.2`), lalu login menggunakan username dan password Superadmin yang dibuat pada Langkah 3/5.
+Jika lupa atau ingin mengganti password Superadmin nanti, jalankan `sudo sentra` lalu pilih menu `(5)`.
 
 ![Tampilan Dashboard Web SentraACS](docs/images/06-dashboard-web.png)
 
-Dari dashboard, Anda bisa mulai menambahkan Router/NAS, paket PPPoE atau Voucher Hotspot, pengaturan notifikasi (WhatsApp WAHA, Email SMTP, Telegram Bot, Push FCM), serta mengaktifkan fitur Live Chat CS.
+### 2. Hubungkan MikroTik & Aktifkan VPN dari Dashboard
 
----
-## FYI Hal tersebut diatas bisa di skip dan melakukan config manual melalui copy script nas di dalam web billing ##
+Seluruh integrasi MikroTik dan server VPN dikelola langsung dari dalam web dashboard:
+- **VPN Server (WireGuard / OpenVPN / SSTP / L2TP)**: buka menu **Server & Engine** di dashboard web (atau `sudo sentra`) untuk mengaktifkan jenis VPN yang Anda butuhkan.
+- **Router / NAS MikroTik**: tambahkan NAS di menu **Router & NAS**, lalu gunakan tombol **Script MikroTik** untuk menyalin konfigurasi otomatis (RADIUS, API, SNMP, Isolir, dan VPN sesuai jenis yang Anda aktifkan) ke Terminal Winbox.
+
+Dari dashboard, Anda juga bisa langsung mengatur paket PPPoE/Hotspot, penagihan, notifikasi (WhatsApp WAHA, Email SMTP, Telegram Bot, Push FCM), serta Live Chat CS.
 
 
 ## Mengelola Server Sehari-hari (`sentra` CLI)
@@ -125,12 +118,12 @@ Menu yang paling sering dipakai dalam operasional harian:
 
 Jika Anda lebih nyaman mengatur container langsung dari `/opt/sentraacs`, berikut kombinasi profil utamanya:
 
-- **Lokal LAN — Mode Ringan/Lite 1 GB (Billing + Hotspot + FreeRADIUS)**:
+- **Lokal LAN (Mode Ringan/Lite 1 GB: Billing + Hotspot + FreeRADIUS)**:
   ```bash
   cd /opt/sentraacs
   docker compose --env-file .env --profile local-lan --profile radius up -d
   ```
-- **VPS Publik — Mode Full (Billing + FreeRADIUS + TR-069 + WAHA)**:
+- **VPS Publik (Mode Full: Billing + FreeRADIUS + TR-069 + WAHA)**:
   ```bash
   cd /opt/sentraacs
   docker compose --env-file .env --profile public-vps --profile radius --profile tr069 --profile waha up -d

@@ -205,8 +205,41 @@ SWAP_MB="$(awk '/SwapTotal/ {printf "%.0f", $2/1024}' /proc/meminfo 2>/dev/null 
 CPU_CORES="$(nproc 2>/dev/null || echo 1)"
 DISK_FREE_GB="$(df -BG "${ROOT_DIR}" | awk 'NR==2 {gsub(/G/,"",$4); print $4}' || echo 20)"
 
-echo -e "  ${GREEN}[OK]${NC} OS terdeteksi       : ${WHITE}${OS_NAME}${NC}"
+ARCH_NAME="$(uname -m 2>/dev/null || echo x86_64)"
+case "${ARCH_NAME}" in
+  aarch64|arm64|armv7l|armhf) ARCH_LABEL="ARM (${ARCH_NAME})" ;;
+  *) ARCH_LABEL="${ARCH_NAME}" ;;
+esac
+LAN_IP="$(detect_lan_ip)"
+PUB_IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || curl -fsS --max-time 4 https://ifconfig.me 2>/dev/null || true)"
+VIRT_TYPE="$(systemd-detect-virt 2>/dev/null || echo none)"
+
+is_private_ipv4() {
+  local ip="${1:-}"
+  [[ "${ip}" =~ ^10\. ]] || [[ "${ip}" =~ ^192\.168\. ]] || [[ "${ip}" =~ ^172\.(1[6-9]|2[0-9]|3[0-1])\. ]] || [[ "${ip}" =~ ^100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\. ]]
+}
+
+if [[ "${ARCH_NAME}" == aarch64 || "${ARCH_NAME}" == arm* || "${VIRT_TYPE}" == "none" ]]; then
+  ENV_KIND="LOCAL"
+  ENV_LABEL="Perangkat Lokal (${ARCH_LABEL}, LAN ${LAN_IP})"
+  RECOMMENDED_MODE="1"
+  MODE_HINT="Gunakan Mode Lokal LAN (1) atau Cloudflare Tunnel (3) jika ingin diakses dari luar."
+elif [[ -n "${PUB_IP}" && "${PUB_IP}" == "${LAN_IP}" ]] && ! is_private_ipv4 "${LAN_IP}"; then
+  ENV_KIND="VPS_DEDICATED"
+  ENV_LABEL="VPS IP Dedicated (${PUB_IP}, ${VIRT_TYPE})"
+  RECOMMENDED_MODE="2"
+  MODE_HINT="Disarankan Mode VPS Dedicated + Domain Cloudflare DNS (2)."
+else
+  ENV_KIND="VPS_NAT"
+  ENV_LABEL="VPS under NAT (LAN ${LAN_IP} / Publik ${PUB_IP:-tidak terdeteksi}, ${VIRT_TYPE})"
+  RECOMMENDED_MODE="3"
+  MODE_HINT="Disarankan Mode Cloudflare Tunnel (3) karena IP server berada di belakang NAT."
+fi
+
+echo -e "  ${GREEN}[OK]${NC} OS & Arsitektur     : ${WHITE}${OS_NAME} (${ARCH_LABEL})${NC}"
 echo -e "  ${GREEN}[OK]${NC} CPU & RAM           : ${WHITE}${CPU_CORES} Core | ${RAM_MB} MB RAM | ${SWAP_MB} MB Swap${NC}"
+echo -e "  ${GREEN}[OK]${NC} Lingkungan Jaringan : ${WHITE}${ENV_LABEL}${NC}"
+echo -e "  ${CYAN}       Rekomendasi      :${NC} ${MODE_HINT}"
 if [[ "${DISK_FREE_GB}" -lt 10 ]]; then
   echo -e "  ${YELLOW}[WARN]${NC} Ruang disk kosong : ${YELLOW}${DISK_FREE_GB} GB${NC} (disarankan minimal 10 GB untuk image Docker)"
 else
@@ -276,12 +309,17 @@ read -r -p "$(echo -e "${DIM}Tekan [Enter] untuk lanjut ke Langkah 2/5...${NC}")
 # ==============================================================================
 render_step 2 "PILIH MODE DEPLOYMENT & PAKET LAYANAN"
 
-echo "  1) STB / Mini PC / Server Lokal LAN (Hotspot & Billing Lokal) [Default]"
-echo "  2) VPS Public + SSL HTTPS (Butuh Domain Public)"
-echo "  3) Server Lokal + Cloudflare Tunnel (Akses Luar tanpa IP Public)"
-echo "  4) Server Lokal + WireGuard Relay"
-read -r -p "Masukkan pilihan [1-4] (default: 1): " MODE_CHOICE
-MODE_CHOICE="${MODE_CHOICE:-1}"
+M1_TAG=""; M2_TAG=""; M3_TAG=""
+[[ "${RECOMMENDED_MODE}" == "1" ]] && M1_TAG=" [Direkomendasikan]"
+[[ "${RECOMMENDED_MODE}" == "2" ]] && M2_TAG=" [Direkomendasikan]"
+[[ "${RECOMMENDED_MODE}" == "3" ]] && M3_TAG=" [Direkomendasikan]"
+
+echo "  1) Perangkat Lokal LAN (STB / Mini PC / VM Lokal, RADIUS via LAN)${M1_TAG}"
+echo "  2) VPS IP Dedicated + Domain HTTPS (Disarankan Domain Cloudflare DNS)${M2_TAG}"
+echo "  3) Cloudflare Tunnel (Perangkat Lokal atau VPS under NAT + RADIUS via LAN)${M3_TAG}"
+echo "  4) Perangkat Lokal + WireGuard Relay"
+read -r -p "Masukkan pilihan [1-4] (default: ${RECOMMENDED_MODE}): " MODE_CHOICE
+MODE_CHOICE="${MODE_CHOICE:-${RECOMMENDED_MODE}}"
 
 if [[ "${RECOMMENDED_TIER}" == "lite" ]]; then
   echo ""
@@ -322,43 +360,19 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 
 # ==============================================================================
-# STEP 3/5: KONFIGURASI IDENTITAS & AKUN SUPERADMIN
+# STEP 3/5: KREDENSIAL SUPERADMIN OTOMATIS
 # ==============================================================================
-render_step 3 "KONFIGURASI IDENTITAS & AKUN SUPERADMIN"
+render_step 3 "KREDENSIAL SUPERADMIN OTOMATIS"
 
-read -r -p "  Nama Usaha / ISP (APP_NAME) [SentraACS]: " IN_APP_NAME
-IN_APP_NAME="${IN_APP_NAME:-SentraACS}"
-read -r -p "  Timezone (TZ) [Asia/Jakarta]: " IN_TZ
-IN_TZ="${IN_TZ:-Asia/Jakarta}"
-case "${IN_TZ,,}" in
-  asia/jakarta|wib) IN_TZ="Asia/Jakarta" ;;
-  asia/makassar|wita) IN_TZ="Asia/Makassar" ;;
-  asia/jayapura|wit) IN_TZ="Asia/Jayapura" ;;
-esac
-read -r -p "  Username Superadmin [admin]: " IN_ADMIN_USER
-IN_ADMIN_USER="${IN_ADMIN_USER:-admin}"
-read -r -p "  Nama Tampilan Admin [Superadmin]: " IN_ADMIN_NAME
-IN_ADMIN_NAME="${IN_ADMIN_NAME:-Superadmin}"
-read -r -p "  Email Admin [admin@local.lan]: " IN_ADMIN_EMAIL
-IN_ADMIN_EMAIL="${IN_ADMIN_EMAIL:-admin@local.lan}"
-while true; do
-  read -r -s -p "  Password Admin (min. 8 karakter, kosongkan untuk acak aman): " IN_ADMIN_PASS
-  echo ""
-  if [[ -z "${IN_ADMIN_PASS}" ]]; then
-    IN_ADMIN_PASS="$(gen_secret | cut -c1-14)"
-    echo -e "  ${GREEN}[OK]${NC} Password acak dibuat: ${YELLOW}${IN_ADMIN_PASS}${NC}"
-    break
-  fi
-  if [[ ${#IN_ADMIN_PASS} -lt 8 ]]; then
-    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu pendek (${#IN_ADMIN_PASS} karakter). Wajib minimal 8 karakter."
-    continue
-  fi
-  if [[ "${IN_ADMIN_PASS}" == "ChangeMe123!" || "${IN_ADMIN_PASS,,}" == "admin123" || "${IN_ADMIN_PASS,,}" == "password" ]]; then
-    echo -e "  ${YELLOW}[WARN]${NC} Password terlalu umum. Gunakan kombinasi lain."
-    continue
-  fi
-  break
-done
+IN_APP_NAME="SentraACS"
+IN_TZ="Asia/Jakarta"
+IN_ADMIN_USER="admin"
+IN_ADMIN_NAME="Superadmin"
+IN_ADMIN_EMAIL="admin@sentraacs.local"
+IN_ADMIN_PASS="$(gen_secret | cut -c1-14)"
+
+echo -e "  ${GREEN}[OK]${NC} Akun Superadmin dibuat otomatis (username: ${WHITE}${IN_ADMIN_USER}${NC})."
+echo -e "  ${DIM}Password acak akan ditampilkan di akhir instalasi (bisa direset lewat: sentra -> menu 5).${NC}"
 
 set_env_val "APP_NAME" "${IN_APP_NAME}"
 set_env_val "TZ" "${IN_TZ}"
@@ -369,30 +383,24 @@ set_env_val "ADMIN_PASSWORD" "${IN_ADMIN_PASS}"
 set_env_val "INSTALL_TIER" "${INSTALL_TIER}"
 
 # ==============================================================================
-# STEP 4/5: KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & FIREWALL
+# STEP 4/5: KONFIGURASI JARINGAN & LAYANAN
 # ==============================================================================
-render_step 4 "KONFIGURASI JARINGAN LOKAL, MIKROTIK RADIUS & VPN"
+render_step 4 "KONFIGURASI JARINGAN & LAYANAN"
 
-LAN_IP="$(detect_lan_ip)"
 case "${MODE_CHOICE}" in
   1)
     DEPLOY_PROFILE="local-lan"
     set_env_val "APP_DOMAIN" ":80"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
-    echo -e "  IP LAN terdeteksi: ${WHITE}${LAN_IP}${NC}"
-    read -r -p "  Gunakan IP LAN ${LAN_IP} untuk panduan setting MikroTik? [Y/n]: " USE_LAN
-    USE_LAN="${USE_LAN:-Y}"
-    if [[ "${USE_LAN,,}" != "y" ]]; then
-      read -r -p "  Masukkan IP LAN server Anda: " LAN_IP
-    fi
+    read -r -p "  IP LAN server untuk akses lokal & RADIUS [${LAN_IP}]: " IN_LAN_IP
+    LAN_IP="${IN_LAN_IP:-${LAN_IP}}"
     ;;
   2)
     DEPLOY_PROFILE="public-vps"
-    read -r -p "  Domain aplikasi (mis. panel.ispanda.com atau ':80' via IP): " DOMAIN_VAL
+    read -r -p "  Domain aplikasi (disarankan domain Cloudflare DNS, atau ':80' via IP): " DOMAIN_VAL
     DOMAIN_VAL="${DOMAIN_VAL:-:80}"
     set_env_val "APP_DOMAIN" "${DOMAIN_VAL}"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
-    PUB_IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || curl -fsS --max-time 4 https://ifconfig.me 2>/dev/null || true)"
     if [[ -n "${PUB_IP}" ]]; then
       LAN_IP="${PUB_IP}"
       echo -e "  ${GREEN}[OK]${NC} IP Publik terdeteksi: ${WHITE}${LAN_IP}${NC}"
@@ -402,6 +410,7 @@ case "${MODE_CHOICE}" in
     DEPLOY_PROFILE="local-lan,local-cloudflare"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
     set_env_val "CADDY_ADDRESS" ":80"
+    echo -e "  ${GREEN}[OK]${NC} RADIUS via LAN aktif di IP ${WHITE}${LAN_IP}${NC} (port 1812/1813)."
     read -r -p "  Domain publik Cloudflare Tunnel (mis. billing.ispanda.com, opsional): " CF_DOMAIN
     CF_DOMAIN="${CF_DOMAIN#https://}"
     CF_DOMAIN="${CF_DOMAIN#http://}"
@@ -427,10 +436,7 @@ case "${MODE_CHOICE}" in
     ;;
 esac
 
-read -r -p "  RADIUS Secret untuk MikroTik (kosongkan untuk acak aman): " IN_RAD_SEC
-if [[ -z "${IN_RAD_SEC}" ]]; then
-  IN_RAD_SEC="$(gen_secret | cut -c1-16)"
-fi
+IN_RAD_SEC="$(gen_secret | cut -c1-16)"
 set_env_val "RADIUS_DEFAULT_SECRET" "${IN_RAD_SEC}"
 
 EXTRA_PROFILES="radius"
@@ -449,33 +455,7 @@ if [[ "${INSTALL_TIER}" == "full" ]]; then
   read -r -p "  Aktifkan WhatsApp Gateway (WAHA)? [Y/n]: " EN_WA
   EN_WA="${EN_WA:-Y}"
   [[ "${EN_WA,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},waha"
-
-  modprobe wireguard >/dev/null 2>&1 || true
-  modprobe ppp_generic >/dev/null 2>&1 || true
-  HAS_WG=0; [[ -d /sys/module/wireguard ]] && HAS_WG=1
-  HAS_TUN=0; [[ -e /dev/net/tun ]] && HAS_TUN=1
-  HAS_PPP=0; [[ -e /dev/ppp ]] && HAS_PPP=1
-
-  echo ""
-  echo -e "  ${CYAN}Pilih Engine VPN untuk koneksi MikroTik -> RADIUS:${NC}"
-  echo -e "    1) Tanpa VPN (MikroTik di LAN sama / IP Public) [Default]"
-  echo -e "    2) WireGuard (RouterOS v7)          $([[ ${HAS_WG} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[Kernel tidak terdeteksi]${NC}")"
-  echo -e "    3) OpenVPN (RouterOS v6 & v7)       $([[ ${HAS_TUN} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[/dev/net/tun tidak ada]${NC}")"
-  echo -e "    4) SSTP / L2TP (Accel-PPP)          $([[ ${HAS_PPP} -eq 1 ]] && echo -e "${GREEN}[Didukung]${NC}" || echo -e "${YELLOW}[/dev/ppp tidak ada]${NC}")"
-  echo -e "    5) Semua VPN yang didukung perangkat ini"
-  read -r -p "  Pilihan VPN [1-5] (default: 1): " VPN_CHOICE
-  VPN_CHOICE="${VPN_CHOICE:-1}"
-  case "${VPN_CHOICE}" in
-    2) [[ ${HAS_WG} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-wireguard" || echo -e "  ${YELLOW}[WARN] WireGuard dilewati karena modul kernel tidak tersedia.${NC}" ;;
-    3) [[ ${HAS_TUN} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-openvpn" || echo -e "  ${YELLOW}[WARN] OpenVPN dilewati karena /dev/net/tun tidak tersedia.${NC}" ;;
-    4) [[ ${HAS_PPP} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-accel" || echo -e "  ${YELLOW}[WARN] Accel-PPP dilewati karena /dev/ppp tidak tersedia di VPS ini.${NC}" ;;
-    5)
-      [[ ${HAS_WG} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-wireguard"
-      [[ ${HAS_TUN} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-openvpn"
-      [[ ${HAS_PPP} -eq 1 ]] && EXTRA_PROFILES="${EXTRA_PROFILES},vpn-accel"
-      ;;
-    *) ;;
-  esac
+  echo -e "  ${DIM}Server VPN tidak diaktifkan saat instalasi; aktifkan mandiri nanti di menu web Server & Engine.${NC}"
 fi
 
 read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
@@ -486,7 +466,6 @@ set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
 set_env_val "DEPLOY_MODE" "${DEPLOY_PROFILE}"
 set_env_val "LOCAL_LAN_IP" "${LAN_IP}"
 
-ARCH_NAME="$(uname -m 2>/dev/null || echo x86_64)"
 MONGO_IMG="mongo:7"
 if [[ "${ARCH_NAME}" == arm* || "${ARCH_NAME}" == aarch64* ]]; then
   MONGO_IMG="mongo:4.4"
@@ -624,8 +603,10 @@ else
 fi
 echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
 echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
+echo -e "     ${DIM}Simpan kredensial ini. Jika lupa, reset password via: sudo sentra -> menu (5)${NC}"
 echo ""
-echo -e "  2. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
-echo -e "  3. File Konfigurasi        : ${ENV_FILE}"
-echo -e "  4. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
+echo -e "  2. Config MikroTik & VPN   : kelola langsung dari menu web Router & NAS / Server & Engine"
+echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
+echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
+echo -e "  5. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
 echo -e "${GREEN}====================================================================${NC}"

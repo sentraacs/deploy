@@ -437,16 +437,21 @@ action_uninstall() {
     return 0
   fi
 
+  read -r -p "Hapus juga seluruh image Docker stack SentraACS untuk mengosongkan disk? [Y/n]: " rm_img
+  rm_img="${rm_img:-Y}"
+  local down_rmi_flag=""
+  if [[ "${rm_img,,}" == "y" ]]; then
+    down_rmi_flag="--rmi all"
+  fi
+
   run_with_spinner "Menghentikan & menghapus container + volume database..." \
     docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" \
     --profile public-vps --profile local-lan --profile local-cloudflare --profile local-relay \
     --profile radius --profile tr069 --profile waha --profile vpn-wireguard --profile vpn-openvpn --profile vpn-accel --profile dev-sim \
-    down -v --remove-orphans
+    down -v --remove-orphans ${down_rmi_flag}
 
-  read -r -p "Hapus juga image Docker ghcr.io/sentraacs/* untuk mengosongkan disk? [Y/n]: " rm_img
-  rm_img="${rm_img:-Y}"
   if [[ "${rm_img,,}" == "y" ]]; then
-    run_with_spinner "Menghapus image Docker sentraacs..." \
+    run_with_spinner "Membersihkan sisa image Docker sentraacs..." \
       bash -c "docker images --format '{{.Repository}}:{{.Tag}}' | grep -E 'sentraacs/' | xargs -r docker rmi -f || true"
   fi
 
@@ -457,13 +462,42 @@ action_uninstall() {
 
   rm -rf /etc/sentraacs
   rm -f /usr/local/bin/sentra
+  if [[ -f /etc/systemd/journald.conf.d/99-sentraacs.conf ]]; then
+    rm -f /etc/systemd/journald.conf.d/99-sentraacs.conf
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+  fi
+
+  if [[ -f /etc/snmp/snmpd.conf ]] && grep -q 'sentraacs_ro' /etc/snmp/snmpd.conf 2>/dev/null; then
+    systemctl stop snmpd >/dev/null 2>&1 || true
+    rm -f /etc/snmp/snmpd.conf
+  fi
+
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    read -r -p "Tutup kembali port firewall UFW khusus SentraACS (RADIUS/TR-069/VPN)? [y/N]: " rm_ufw
+    if [[ "${rm_ufw,,}" == "y" ]]; then
+      for p in "1812/udp" "1813/udp" "3799/udp" "7547/tcp" "1194/tcp" "8443/tcp" "1701/udp" "51820/udp"; do
+        ufw delete allow "${p}" >/dev/null 2>&1 || true
+      done
+    fi
+  fi
+
+  if [[ -f /swapfile ]] && grep -q '^/swapfile ' /etc/fstab 2>/dev/null; then
+    read -r -p "Hapus /swapfile yang dibuat saat instalasi? [y/N]: " rm_swap
+    if [[ "${rm_swap,,}" == "y" ]]; then
+      swapoff /swapfile >/dev/null 2>&1 || true
+      rm -f /swapfile
+      sed -i '\|^/swapfile |d' /etc/fstab 2>/dev/null || true
+    fi
+  fi
 
   if [[ "${ROOT_DIR}" != "/" && "${ROOT_DIR}" != "/root" && "${ROOT_DIR}" != "/home" ]]; then
-    read -r -p "$(echo -e "${YELLOW}Hapus folder instalasi '${ROOT_DIR}' sekarang? [Y/n]: ${NC}")" rm_dir
+    read -r -p "$(echo -e "${YELLOW}Hapus folder instalasi '${ROOT_DIR}' dan seluruh script .sh sekarang? [Y/n]: ${NC}")" rm_dir
     rm_dir="${rm_dir:-Y}"
     if [[ "${rm_dir,,}" == "y" ]]; then
+      cd /tmp || true
+      rm -f /root/install.sh
       if rm -rf "${ROOT_DIR}"; then
-        echo -e "${GREEN}[OK] Direktori ${ROOT_DIR} dihapus.${NC}"
+        echo -e "${GREEN}[OK] Direktori ${ROOT_DIR} dan seluruh script dihapus.${NC}"
       else
         echo -e "${RED}[GAGAL] Tidak dapat menghapus ${ROOT_DIR}. Pastikan dijalankan sebagai root/sudo.${NC}"
         exit 1
