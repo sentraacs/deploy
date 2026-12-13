@@ -223,17 +223,23 @@ if [[ "${ARCH_NAME}" == aarch64 || "${ARCH_NAME}" == arm* || "${VIRT_TYPE}" == "
   ENV_KIND="LOCAL"
   ENV_LABEL="Perangkat Lokal (${ARCH_LABEL}, LAN ${LAN_IP})"
   RECOMMENDED_MODE="1"
-  MODE_HINT="Gunakan Mode Lokal LAN (1) atau Cloudflare Tunnel (3) jika ingin diakses dari luar."
+  MODE_HINT="Perangkat lokal. Pilih Mode Lokal LAN (1) atau Cloudflare Tunnel (3) untuk akses luar."
 elif [[ -n "${PUB_IP}" && "${PUB_IP}" == "${LAN_IP}" ]] && ! is_private_ipv4 "${LAN_IP}"; then
   ENV_KIND="VPS_DEDICATED"
   ENV_LABEL="VPS IP Dedicated (${PUB_IP}, ${VIRT_TYPE})"
   RECOMMENDED_MODE="2"
-  MODE_HINT="Disarankan Mode VPS Dedicated + Domain Cloudflare DNS (2)."
+  MODE_HINT="Disarankan Mode 2 (VPS IP Dedicated + Domain HTTPS)."
 else
-  ENV_KIND="VPS_NAT"
-  ENV_LABEL="VPS under NAT (LAN ${LAN_IP} / Publik ${PUB_IP:-tidak terdeteksi}, ${VIRT_TYPE})"
-  RECOMMENDED_MODE="3"
-  MODE_HINT="Disarankan Mode Cloudflare Tunnel (3) karena IP server berada di belakang NAT."
+  DMI_VENDOR="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ' || true)"
+  if [[ -f /run/cloud-init/instance-data.json ]] || echo "${DMI_VENDOR}" | grep -qiE 'google|amazon|aws|alibaba|tencent|digitalocean|vultr|linode|hetzner|oracle|microsoft'; then
+    ENV_KIND="VPS_CLOUD_VPC"
+    ENV_LABEL="Cloud VPS / 1:1 NAT (VPC ${LAN_IP} / Publik ${PUB_IP:-tidak terdeteksi}, ${VIRT_TYPE})"
+  else
+    ENV_KIND="VPS_NAT_OR_VPC"
+    ENV_LABEL="VPS Private + Publik (LAN ${LAN_IP} / Publik ${PUB_IP:-tidak terdeteksi}, ${VIRT_TYPE})"
+  fi
+  RECOMMENDED_MODE="2"
+  MODE_HINT="Pilih Mode 2 jika IP Publik dedicated (AWS/GCP/Alibaba/Tencent, buka port di Security Group). Pilih Mode 3 (Cloudflare Tunnel) jika VPS NAT terbatas."
 fi
 
 echo -e "  ${GREEN}[OK]${NC} OS & Arsitektur     : ${WHITE}${OS_NAME} (${ARCH_LABEL})${NC}"
@@ -314,9 +320,9 @@ M1_TAG=""; M2_TAG=""; M3_TAG=""
 [[ "${RECOMMENDED_MODE}" == "2" ]] && M2_TAG=" [Direkomendasikan]"
 [[ "${RECOMMENDED_MODE}" == "3" ]] && M3_TAG=" [Direkomendasikan]"
 
-echo "  1) Perangkat Lokal LAN (STB / Mini PC / VM Lokal, RADIUS via LAN)${M1_TAG}"
-echo "  2) VPS IP Dedicated + Domain HTTPS (Disarankan Domain Cloudflare DNS)${M2_TAG}"
-echo "  3) Cloudflare Tunnel (Perangkat Lokal atau VPS under NAT + RADIUS via LAN)${M3_TAG}"
+echo "  1) Perangkat Lokal LAN (Khusus STB / Mini PC / VM Lokal, BUKAN VPS Cloud)${M1_TAG}"
+echo "  2) VPS IP Dedicated + Domain HTTPS (Termasuk AWS/GCP/Alibaba/Tencent 1:1 NAT)${M2_TAG}"
+echo "  3) Cloudflare Tunnel (Perangkat Lokal atau VPS NAT dengan jatah port terbatas)${M3_TAG}"
 echo "  4) Perangkat Lokal + WireGuard Relay"
 read -r -p "Masukkan pilihan [1-4] (default: ${RECOMMENDED_MODE}): " MODE_CHOICE
 MODE_CHOICE="${MODE_CHOICE:-${RECOMMENDED_MODE}}"
@@ -441,25 +447,11 @@ set_env_val "RADIUS_DEFAULT_SECRET" "${IN_RAD_SEC}"
 
 EXTRA_PROFILES="radius"
 if [[ "${INSTALL_TIER}" == "full" ]]; then
-  read -r -p "  Aktifkan GenieACS TR-069 (MongoDB + port 7547)? [Y/n]: " EN_TR
-  EN_TR="${EN_TR:-Y}"
-  if [[ "${EN_TR,,}" == "y" ]]; then
-    EXTRA_PROFILES="${EXTRA_PROFILES},tr069"
-    read -r -p "  Buka port TR-069 CWMP (7547) ke jaringan LAN/Public? [Y/n]: " OPEN_CWMP
-    OPEN_CWMP="${OPEN_CWMP:-Y}"
-    if [[ "${OPEN_CWMP,,}" == "y" ]]; then
-      set_env_val "GENIEACS_CWMP_BIND_IP" "0.0.0.0"
-      set_env_val "GENIEACS_FS_BIND_IP" "0.0.0.0"
-    fi
-  fi
-  read -r -p "  Aktifkan WhatsApp Gateway (WAHA)? [Y/n]: " EN_WA
-  EN_WA="${EN_WA:-Y}"
-  [[ "${EN_WA,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},waha"
-  echo -e "  ${DIM}Server VPN tidak diaktifkan saat instalasi; aktifkan mandiri nanti di menu web Server & Engine.${NC}"
+  EXTRA_PROFILES="radius,tr069,waha"
+  set_env_val "GENIEACS_CWMP_BIND_IP" "0.0.0.0"
+  set_env_val "GENIEACS_FS_BIND_IP" "0.0.0.0"
+  echo -e "  ${GREEN}[OK]${NC} Paket Full aktif otomatis: FreeRADIUS + GenieACS TR-069 (7547) + WhatsApp WAHA."
 fi
-
-read -r -p "  Aktifkan TR-069 ONT Simulator uji coba? [y/N]: " ENABLE_SIM
-[[ "${ENABLE_SIM,,}" == "y" ]] && EXTRA_PROFILES="${EXTRA_PROFILES},dev-sim"
 
 set_env_val "DEPLOY_PROFILE" "${DEPLOY_PROFILE}"
 set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
@@ -606,6 +598,10 @@ echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
 echo -e "     ${DIM}Simpan kredensial ini. Jika lupa, reset password via: sudo sentra -> menu (5)${NC}"
 echo ""
 echo -e "  2. Config MikroTik & VPN   : kelola langsung dari menu web Router & NAS / Server & Engine"
+echo -e "     ${DIM}(VPN Server & toggle WAHA/TR-069 juga bisa diinstal/uninstall lewat 'sudo sentra' -> menu 13)${NC}"
+if [[ "${DEPLOY_PROFILE}" == "public-vps" ]]; then
+  echo -e "  ${YELLOW}   *Catatan Cloud Firewall : pastikan port 80,443/tcp, 1812,1813,3799/udp, 7547/tcp dibuka di Security Group (AWS/GCP/Tencent/Alibaba).${NC}"
+fi
 echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
 echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
 echo -e "  5. Update / Kelola         : ketik ${CYAN}sentra${NC} lalu pilih menu (4)"
