@@ -282,18 +282,41 @@ action_change_superadmin_username() {
 }
 
 action_change_ip_or_domain() {
-  local cur_dom cur_rad lan_ip
+  local cur_dom cur_rad cur_prof lan_ip new_dom new_rad new_cf_tok
   cur_dom="$(get_env_val "APP_DOMAIN" ":80")"
   cur_rad="$(get_env_val "RADIUS_BIND_IP" "0.0.0.0")"
+  cur_prof="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
   lan_ip="$(detect_lan_ip)"
-  echo -e "${CYAN}Konfigurasi saat ini:${NC} APP_DOMAIN=${WHITE}${cur_dom}${NC}, RADIUS_BIND_IP=${WHITE}${cur_rad}${NC}, IP LAN=${WHITE}${lan_ip}${NC}"
-  read -r -p "Domain atau ':80' untuk akses IP [${cur_dom}]: " new_dom
+  echo -e "${CYAN}Konfigurasi saat ini:${NC} Mode=${YELLOW}${cur_prof}${NC}, APP_DOMAIN=${WHITE}${cur_dom}${NC}, RADIUS_BIND_IP=${WHITE}${cur_rad}${NC}, IP LAN=${WHITE}${lan_ip}${NC}"
+  read -r -p "Domain baru (mis. billing.ispanda.com) atau ':80' untuk IP [${cur_dom}]: " new_dom
   new_dom="${new_dom:-$cur_dom}"
+  new_dom="${new_dom#https://}"
+  new_dom="${new_dom#http://}"
+  new_dom="${new_dom%/}"
   read -r -p "RADIUS Bind IP ('0.0.0.0' agar semua LAN/MikroTik bisa akses) [${cur_rad}]: " new_rad
   new_rad="${new_rad:-$cur_rad}"
   set_env_val "APP_DOMAIN" "${new_dom}"
   set_env_val "RADIUS_BIND_IP" "${new_rad}"
-  run_with_spinner "Menerapkan perubahan ke Caddy & FreeRADIUS..." dc_cmd up -d --no-deps --force-recreate caddy freeradius sentraacs-app
+
+  local services="caddy freeradius sentraacs-app"
+  if [[ "${cur_prof}" == *"local-cloudflare"* ]]; then
+    set_env_val "CADDY_ADDRESS" ":80"
+    read -r -p "Ganti CLOUDFLARE_TUNNEL_TOKEN juga? (kosongkan jika hanya ganti hostname): " new_cf_tok
+    if [[ -n "${new_cf_tok}" ]]; then
+      set_env_val "CLOUDFLARE_TUNNEL_TOKEN" "${new_cf_tok}"
+      services="${services} cloudflared"
+    fi
+  fi
+
+  # shellcheck disable=SC2086
+  run_with_spinner "Menerapkan perubahan domain & layanan..." dc_cmd up -d --no-deps --force-recreate ${services}
+  if [[ "${new_dom}" != ":80" && -n "${new_dom}" ]]; then
+    echo ""
+    echo -e "${GREEN}[OK] Domain aktif diperbarui menjadi: https://${new_dom}${NC}"
+    echo -e "${YELLOW}[INFO] URL Callback Payment Gateway terbaru:${NC}"
+    echo -e "       ${WHITE}https://${new_dom}/api/v1/public/payments/webhook/<provider>${NC}"
+    echo -e "       ${DIM}(Perbarui juga URL Callback pada dashboard Payment Gateway Anda)${NC}"
+  fi
 }
 
 action_change_web_port() {
@@ -341,7 +364,14 @@ action_switch_deploy_mode() {
       [[ -n "${dom}" ]] && set_env_val "APP_DOMAIN" "${dom}"
       ;;
     3)
-      set_env_val "DEPLOY_PROFILE" "local-cloudflare"
+      set_env_val "DEPLOY_PROFILE" "local-lan,local-cloudflare"
+      set_env_val "DEPLOY_MODE" "local-lan,local-cloudflare"
+      set_env_val "CADDY_ADDRESS" ":80"
+      read -r -p "Domain publik Cloudflare Tunnel (mis. billing.ispanda.com): " cf_dom
+      cf_dom="${cf_dom#https://}"
+      cf_dom="${cf_dom#http://}"
+      cf_dom="${cf_dom%/}"
+      [[ -n "${cf_dom}" ]] && set_env_val "APP_DOMAIN" "${cf_dom}"
       read -r -p "Masukkan CLOUDFLARE_TUNNEL_TOKEN: " tok
       [[ -n "${tok}" ]] && set_env_val "CLOUDFLARE_TUNNEL_TOKEN" "${tok}"
       ;;

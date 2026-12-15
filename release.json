@@ -1,9 +1,10 @@
 {
-  "latest_version": "1.2.5a",
-  "released_at": "2026-12-13T06:30:00Z",
+  "latest_version": "1.2.5b",
+  "released_at": "2026-12-15T12:00:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "genieacs_version": "1.2.16",
   "changelog": [
+    "Perbaikan bug ganti domain & callback Payment Gateway pada mode Cloudflare Tunnel",
     "Optimalisasi Doku dan perbaikan bug"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
