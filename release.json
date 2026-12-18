@@ -1,13 +1,13 @@
 {
-  "latest_version": "1.3.0",
-  "released_at": "2026-12-18T06:25:00Z",
+  "latest_version": "1.3.1",
+  "released_at": "2026-12-18T11:15:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "rustacs_engine": "headless",
   "changelog": [
-    "Migrasi engine TR-069 dari GenieACS ke RustACS Headless yang lebih ringan tanpa MongoDB",
-    "Penambahan fitur Remote Web UI ONT via subdomain wildcard SSL per sesi (khusus paket Pro Max) & konfigurasi NBI/Remote langsung dari Web Dashboard",
-    "Perbaikan antarmuka dan UX dengan tema baru Hearth NOC, animasi ringan, serta penyederhanaan halaman pengaturan dan CLI",
-    "Peningkatan kuota lisensi (Free 200 & Pro 500 PPPoE/Hotspot/ONT) serta akses Backup Data tetap aktif saat Mode Read-Only"
+    "Perbaikan FreeRADIUS untuk username PPPoE berkarakter khusus dan format @realm tanpa titik (seperti @dubainet, @pop-jkt) dengan auto_escape PostgreSQL, relaksasi filter_username, serta penonaktifan suffix dan strip .ppp",
+    "Kelengkapan data Layanan (Called-Station-Id) dan MAC Address (Calling-Station-Id) pada Log Radius serta pemendekan label menu sidebar menjadi Log Radius",
+    "Penambahan double-check duplikat username pelanggan (case-insensitive) dan cek silang Voucher Hotspot aktif secara real-time di form maupun backend Billing, PSB, dan Import",
+    "Pembaruan host updater dan CLI agar container freeradius ikut diperbarui otomatis saat profil radius aktif"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }
