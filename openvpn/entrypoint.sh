@@ -16,7 +16,7 @@ if [[ ! -c /dev/net/tun ]]; then
 fi
 
 touch "${PASSWD_DB}" "${OVPN_DIR}/ipp.txt"
-chmod 755 "${OVPN_DIR}"
+chmod 777 "${OVPN_DIR}"
 chmod 777 "${CCD_DIR}"
 chmod 666 "${PASSWD_DB}"
 
@@ -99,6 +99,8 @@ else
     echo "[OpenVPN] Existing configuration preserved at ${OVPN_CONF}."
 fi
 
+chmod 600 "${OVPN_DIR}/ca.key" "${OVPN_DIR}/server.key" 2>/dev/null || true
+
 # Migrate persisted openvpn.conf & ipp.txt from legacy 172.16.20.0/24 to managed OVPN_NET
 if [[ -f "${OVPN_CONF}" ]]; then
     sed -i "s|^server 172\.16\.20\.0 255\.255\.255\.0|server ${OVPN_NET} 255.255.255.0|" "${OVPN_CONF}"
@@ -126,19 +128,83 @@ iptables -t nat -C POSTROUTING -d "${APP_VPN_IP}" -p tcp --dport 8080 -j MASQUER
 iptables -t nat -C POSTROUTING -s "${APP_VPN_IP}" -o tun0 -j MASQUERADE 2>/dev/null || \
     iptables -t nat -A POSTROUTING -s "${APP_VPN_IP}" -o tun0 -j MASQUERADE
 
-CWMP_IP="$(getent hosts genieacs-cwmp 2>/dev/null | awk '{print $1; exit}' || true)"
-if [[ -n "${CWMP_IP}" ]]; then
-    iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${CWMP_IP}:7547" 2>/dev/null || \
-        iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${CWMP_IP}:7547"
-    iptables -t nat -C POSTROUTING -d "${CWMP_IP}" -p tcp --dport 7547 -j MASQUERADE 2>/dev/null || \
-        iptables -t nat -A POSTROUTING -d "${CWMP_IP}" -p tcp --dport 7547 -j MASQUERADE
-fi
-
 iptables -C FORWARD -i tun0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i tun0 -j ACCEPT
 iptables -C FORWARD -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
     iptables -A FORWARD -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 iptables -C FORWARD -i eth+ -o tun0 -d "${OVPN_CIDR}" -j ACCEPT 2>/dev/null || \
     iptables -A FORWARD -i eth+ -o tun0 -d "${OVPN_CIDR}" -j ACCEPT
+
+normalize_tunnel_cidr() {
+    case "$1" in
+        */*) printf '%s\n' "$1" ;;
+        *) printf '%s/32\n' "$1" ;;
+    esac
+}
+
+sync_ovpn_runtime() {
+    set +e
+    local desired=" "
+    local routes_file="${OVPN_DIR}/routes.conf"
+    if [[ -f "${routes_file}" ]]; then
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            set -- ${line}
+            local peer="${1:-}"
+            local cidr="${2:-}"
+            [[ -z "${peer}" || -z "${cidr}" ]] && continue
+            [[ "${peer}" == \#* ]] && continue
+            if [[ ! "${peer}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+                continue
+            fi
+            if [[ ! "${cidr}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$ ]]; then
+                continue
+            fi
+            local dev=""
+            dev="$(ip -o route get "${peer}" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)"
+            if [[ "${dev}" == tun* ]]; then
+                desired="${desired}${cidr} "
+                ip route replace "${cidr}" dev "${dev}" proto 77 2>/dev/null || true
+            fi
+        done < "${routes_file}"
+    fi
+
+    for existing in $(ip -4 route show proto 77 2>/dev/null | awk '{print $1}'); do
+        local norm=""
+        norm="$(normalize_tunnel_cidr "${existing}")"
+        if [[ "${desired}" != *" ${norm} "* ]]; then
+            ip route del "${existing}" proto 77 2>/dev/null || true
+        fi
+    done
+
+    local cwmp_ip=""
+    cwmp_ip="$(getent hosts rustacs 2>/dev/null | awk '{print $1; exit}')"
+    if [[ -z "${cwmp_ip}" ]]; then
+        cwmp_ip="$(getent hosts sentra-cwmp 2>/dev/null | awk '{print $1; exit}')"
+    fi
+    if [[ -z "${cwmp_ip}" ]]; then
+        cwmp_ip="$(getent hosts genieacs-cwmp 2>/dev/null | awk '{print $1; exit}')"
+    fi
+    if [[ -n "${cwmp_ip}" ]]; then
+        iptables -t nat -S PREROUTING 2>/dev/null | grep -E -- "-i tun0 .*-d ${OVPN_GW}(/32)? .*-p tcp .*--dport 7547 .*--to-destination " | while IFS= read -r rule; do
+            old_dst="${rule##*--to-destination }"
+            old_dst="${old_dst%% *}"
+            old_ip="${old_dst%:7547}"
+            if [[ -n "${old_ip}" && "${old_ip}" != "${cwmp_ip}" ]]; then
+                iptables -t nat -D PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${old_dst}" 2>/dev/null || true
+                iptables -t nat -D POSTROUTING -d "${old_ip}" -p tcp --dport 7547 -j MASQUERADE 2>/dev/null || true
+                iptables -t nat -D POSTROUTING -s "${old_ip}" -o tun0 -j MASQUERADE 2>/dev/null || true
+            fi
+        done
+        iptables -t nat -C PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${cwmp_ip}:7547" 2>/dev/null || \
+            iptables -t nat -A PREROUTING -i tun0 -d "${OVPN_GW}" -p tcp --dport 7547 -j DNAT --to-destination "${cwmp_ip}:7547"
+        iptables -t nat -C POSTROUTING -d "${cwmp_ip}" -p tcp --dport 7547 -j MASQUERADE 2>/dev/null || \
+            iptables -t nat -A POSTROUTING -d "${cwmp_ip}" -p tcp --dport 7547 -j MASQUERADE
+        iptables -t nat -C POSTROUTING -s "${cwmp_ip}" -o tun0 -j MASQUERADE 2>/dev/null || \
+            iptables -t nat -A POSTROUTING -s "${cwmp_ip}" -o tun0 -j MASQUERADE
+    fi
+}
+
+sync_ovpn_runtime
+(while true; do sleep 15; sync_ovpn_runtime; done) </dev/null >/dev/null 2>&1 &
 
 echo "[OpenVPN] Starting server on 1194/tcp (${OVPN_CIDR}, Gateway ${OVPN_GW}, RADIUS DNAT -> ${RAD_HOST_IP})..."
 exec openvpn --config "${OVPN_CONF}"

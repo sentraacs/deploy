@@ -19,8 +19,7 @@ networks:
 
 volumes:
   pg_data:
-  mongo_data:
-  genieacs_ext:
+  rustacs_data:
   backup_data:
   waha_sessions:
   caddy_data:
@@ -59,106 +58,45 @@ services:
       retries: 5
       start_period: 15s
 
-  mongodb:
-    profiles: ["tr069"]
-    image: ${MONGO_IMAGE:-mongo:7}
-    container_name: sentraacs-mongodb
-    restart: unless-stopped
-    mem_limit: 768m
-    logging: *default-logging
-    environment:
-      TZ: ${TZ:-Asia/Jakarta}
-    volumes:
-      - mongo_data:/data/db
-    networks:
-      - sentra_internal
-    healthcheck:
-      test: ["CMD-SHELL", "(command -v mongosh >/dev/null 2>&1 && mongosh --quiet --eval \"db.adminCommand('ping').ok\" || mongo --quiet --eval \"db.adminCommand('ping').ok\") | grep -q 1"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 45s
-
   # ------------------------------------------------------------------------------
-  # GenieACS TR-069 Engine (Isolated Services, Unmodified AGPL-3.0 Boundary)
+  # RustACS Headless TR-069 Engine (CWMP :7547 tunnel-only, NBI :7557 internal)
   # ------------------------------------------------------------------------------
-  genieacs-cwmp:
+  rustacs:
     profiles: ["tr069"]
-    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
-    container_name: sentraacs-genieacs-cwmp
+    image: ghcr.io/sentraacs/rustacs:${RUSTACS_VERSION:-latest}
+    container_name: rustacs
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 256m
+    cap_add:
+      - NET_ADMIN
     logging: *default-logging
-    command: ["genieacs-cwmp"]
     environment:
-      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
-      GENIEACS_CWMP_INTERFACE: 0.0.0.0
-      GENIEACS_CWMP_PORT: 7547
-      GENIEACS_EXT_DIR: /opt/genieacs/ext
+      CWMP_PORT: 7547
+      NBI_PORT: 7557
+      DB_PATH: /data/rustacs.db
+      CWMP_USERNAME: ${SENTRA_CWMP_USERNAME:-}
+      CWMP_PASSWORD: ${SENTRA_CWMP_PASSWORD:-}
       TZ: ${TZ:-Asia/Jakarta}
     volumes:
-      - genieacs_ext:/opt/genieacs/ext
-    ports:
-      - "${GENIEACS_CWMP_BIND_IP:-127.0.0.1}:7547:7547"
-    depends_on:
-      mongodb:
-        condition: service_healthy
+      - rustacs_data:/data
+      - accel_ppp_data:/etc/accel-ppp:ro
+      - ovpn_data:/etc/openvpn:ro
     networks:
-      - sentra_internal
-      - sentra_acs_access
-
-  genieacs-nbi:
-    profiles: ["tr069"]
-    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
-    container_name: sentraacs-genieacs-nbi
-    restart: unless-stopped
-    mem_limit: 384m
-    logging: *default-logging
-    command: ["genieacs-nbi"]
-    environment:
-      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
-      GENIEACS_NBI_INTERFACE: 0.0.0.0
-      GENIEACS_NBI_PORT: 7557
-      GENIEACS_EXT_DIR: /opt/genieacs/ext
-      TZ: ${TZ:-Asia/Jakarta}
-    volumes:
-      - genieacs_ext:/opt/genieacs/ext
-    depends_on:
-      mongodb:
-        condition: service_healthy
-    networks:
-      - sentra_internal
+      sentra_internal: {}
+      sentra_acs_access:
+        ipv4_address: 172.29.20.10
+        aliases:
+          - rustacs
+          - sentra-cwmp
+          - genieacs-nbi
+          - genieacs-cwmp
+          - sentraacs-genieacs-nbi
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:7557/devices?limit=1', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7557/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 15s
-
-  genieacs-fs:
-    profiles: ["tr069"]
-    image: ghcr.io/sentraacs/genieacs:${GENIEACS_VERSION:-1.2.16}
-    container_name: sentraacs-genieacs-fs
-    restart: unless-stopped
-    mem_limit: 256m
-    logging: *default-logging
-    command: ["genieacs-fs"]
-    environment:
-      GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
-      GENIEACS_FS_INTERFACE: 0.0.0.0
-      GENIEACS_FS_PORT: 7567
-      GENIEACS_EXT_DIR: /opt/genieacs/ext
-      TZ: ${TZ:-Asia/Jakarta}
-    volumes:
-      - genieacs_ext:/opt/genieacs/ext
-    ports:
-      - "${GENIEACS_FS_BIND_IP:-127.0.0.1}:7567:7567"
-    depends_on:
-      mongodb:
-        condition: service_healthy
-    networks:
-      - sentra_internal
-      - sentra_acs_access
+      start_period: 10s
 
   # ------------------------------------------------------------------------------
   # FreeRADIUS (Independent Fault-Isolated Container — Profile: radius)
@@ -261,6 +199,9 @@ services:
       APP_ENV: ${APP_ENV:-production}
       APP_PORT: ${APP_PORT:-8080}
       APP_DOMAIN: ${APP_DOMAIN:-}
+      NBI_DOMAIN: ${NBI_DOMAIN:-}
+      REMOTE_PROXY_DOMAIN: ${REMOTE_PROXY_DOMAIN:-}
+      REMOTE_PROXY_PORT: ${REMOTE_PROXY_PORT:-8979}
       DEPLOY_MODE: ${DEPLOY_MODE:-public-vps}
       LOCAL_LAN_IP: ${LOCAL_LAN_IP:-}
       INSTALL_TIER: ${INSTALL_TIER:-full}
@@ -273,23 +214,30 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
       ADMIN_NAME: ${ADMIN_NAME:-Superadmin}
       DATABASE_URL: postgres://${POSTGRES_USER:-sentraacs}:${POSTGRES_PASSWORD:-sentraacs_pg_pass}@postgres:5432/${POSTGRES_DB:-sentraacs}?sslmode=disable
-      MONGO_URI: mongodb://mongodb:27017/${MONGO_DB:-genieacs}
-      GENIEACS_NBI_URL: ${GENIEACS_NBI_URL:-http://genieacs-nbi:7557}
+      GENIEACS_NBI_URL: ${GENIEACS_NBI_URL:-http://rustacs:7557}
+      GENIEACS_NBI_GATEWAY_PORT: ${GENIEACS_NBI_GATEWAY_PORT:-8978}
+      NBI_GATEWAY_PUBLIC_PORT: ${NBI_GATEWAY_PUBLIC_PORT:-8758}
+      SENTRA_CWMP_USERNAME: ${SENTRA_CWMP_USERNAME:-}
+      SENTRA_CWMP_PASSWORD: ${SENTRA_CWMP_PASSWORD:-}
       BACKUP_DIR: ${BACKUP_DIR:-/var/lib/sentraacs/backups}
       BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT:-7}
       BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
-      LICENSE_MODE: ${LICENSE_MODE:-dev}
-      LICENSE_SERVER_URL: ${LICENSE_SERVER_URL:-}
+      LICENSE_MODE: ${LICENSE_MODE:-enforced}
+      LICENSE_SERVER_URL: ${LICENSE_SERVER_URL:-https://license.xbill.my.id}
       WAHA_INTERNAL_URL: ${WAHA_INTERNAL_URL:-http://waha:3000}
       WAHA_API_KEY: ${WAHA_API_KEY:-sentraacs_waha_internal_key}
       WAHA_SESSION: ${WAHA_SESSION:-default}
       DOCKER_PROXY_URL: ${DOCKER_PROXY_URL:-http://docker-proxy:2375}
+      CADDY_SITES_DIR: /var/lib/sentraacs/caddy-sites
+      VPS_PUBLIC_IP: ${VPS_PUBLIC_IP:-}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
       UPDATE_MANIFEST_URL: ${UPDATE_MANIFEST_URL:-https://raw.githubusercontent.com/sentraacs/deploy/main/release.json}
     volumes:
       - backup_data:/var/lib/sentraacs/backups
       - ovpn_data:/var/lib/sentraacs/ovpn
       - accel_ppp_data:/var/lib/sentraacs/accel-ppp
       - ./updater:/var/lib/sentraacs/updater
+      - ./caddy-sites:/var/lib/sentraacs/caddy-sites
       - wg_data:/var/lib/sentraacs/wg
       - /etc/machine-id:/host/etc/machine-id:ro
       - /sys:/host/sys:ro
@@ -315,7 +263,7 @@ services:
   # ------------------------------------------------------------------------------
   caddy:
     profiles: ["public-vps", "local-lan"]
-    image: caddy:2-alpine
+    image: ${CADDY_IMAGE:-ghcr.io/sentraacs/caddy:2-cloudflare}
     container_name: sentraacs-caddy
     restart: unless-stopped
     mem_limit: 128m
@@ -323,13 +271,21 @@ services:
     environment:
       APP_DOMAIN: ${APP_DOMAIN:-:80}
       CADDY_ADDRESS: ${CADDY_ADDRESS:-${APP_DOMAIN:-:80}}
+      NBI_DOMAIN: ${NBI_DOMAIN:-http://nbi.disabled.internal}
+      NBI_GATEWAY_PUBLIC_PORT: ${NBI_GATEWAY_PUBLIC_PORT:-8758}
+      GENIEACS_NBI_GATEWAY_PORT: ${GENIEACS_NBI_GATEWAY_PORT:-8978}
+      REMOTE_PROXY_DOMAIN: ${REMOTE_PROXY_DOMAIN:-}
+      REMOTE_PROXY_PORT: ${REMOTE_PROXY_PORT:-8979}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
       TZ: ${TZ:-Asia/Jakarta}
     ports:
       - "${APP_HTTP_PORT:-80}:80"
       - "443:443"
       - "443:443/udp"
+      - "${NBI_GATEWAY_PUBLIC_PORT:-8758}:${NBI_GATEWAY_PUBLIC_PORT:-8758}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-sites:/etc/caddy/sites:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

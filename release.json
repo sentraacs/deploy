@@ -1,11 +1,13 @@
 {
-  "latest_version": "1.2.5b",
-  "released_at": "2026-12-15T12:00:00Z",
+  "latest_version": "1.3.0",
+  "released_at": "2026-12-18T06:25:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
-  "genieacs_version": "1.2.16",
+  "rustacs_engine": "headless",
   "changelog": [
-    "Perbaikan bug ganti domain & callback Payment Gateway pada mode Cloudflare Tunnel",
-    "Optimalisasi Doku dan perbaikan bug"
+    "Migrasi engine TR-069 dari GenieACS ke RustACS Headless yang lebih ringan tanpa MongoDB",
+    "Penambahan fitur Remote Web UI ONT via subdomain wildcard SSL per sesi (khusus paket Pro Max) & konfigurasi NBI/Remote langsung dari Web Dashboard",
+    "Perbaikan antarmuka dan UX dengan tema baru Hearth NOC, animasi ringan, serta penyederhanaan halaman pengaturan dan CLI",
+    "Peningkatan kuota lisensi (Free 200 & Pro 500 PPPoE/Hotspot/ONT) serta akses Backup Data tetap aktif saat Mode Read-Only"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

@@ -1,0 +1,31 @@
+# Remote Web UI ONT: r-<token>.<REMOTE_PROXY_DOMAIN> -> sentraacs-app:8979
+# Copy to remote-ont.caddy and set REMOTE_PROXY_DOMAIN + CF_API_TOKEN in .env to enable.
+*.{$REMOTE_PROXY_DOMAIN} {
+    tls {
+        dns cloudflare {env.CF_API_TOKEN}
+        resolvers 1.1.1.1 8.8.8.8
+    }
+
+    request_body {
+        max_size 25MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        -Server
+    }
+
+    @session header_regexp Host ^r-[a-z2-7]{26}\.
+    handle @session {
+        encode zstd gzip
+        reverse_proxy sentraacs-app:{$REMOTE_PROXY_PORT:8979} {
+            header_up X-Forwarded-For {client_ip}
+            header_up X-Real-IP {client_ip}
+        }
+    }
+
+    handle {
+        respond 404
+    }
+}

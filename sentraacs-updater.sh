@@ -15,7 +15,7 @@ HEARTBEAT_FILE="${UPDATER_DIR}/heartbeat"
 LOG_FILE="${UPDATER_DIR}/last-run.log"
 
 mkdir -p "${UPDATER_DIR}"
-chmod 777 "${UPDATER_DIR}"
+chmod 775 "${UPDATER_DIR}"
 
 get_env_val() {
   local key="$1"
@@ -34,26 +34,48 @@ get_env_val() {
 set_env_val() {
   local key="$1"
   local val="$2"
+  local tmp_env="${ENV_FILE}.tmp.$$"
   if [[ ! -f "${ENV_FILE}" ]]; then
-    touch "${ENV_FILE}"
+    : > "${ENV_FILE}"
   fi
-  if grep -qE "^${key}=" "${ENV_FILE}"; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "${ENV_FILE}"
-  else
-    echo "${key}=${val}" >> "${ENV_FILE}"
-  fi
+  ENV_KEY="${key}" ENV_VAL="${val}" awk '
+    BEGIN { k = ENVIRON["ENV_KEY"]; v = ENVIRON["ENV_VAL"]; found = 0 }
+    index($0, k "=") == 1 {
+      print k "=" v
+      found = 1
+      next
+    }
+    { print }
+    END { if (!found) print k "=" v }
+  ' "${ENV_FILE}" > "${tmp_env}" && mv -f "${tmp_env}" "${ENV_FILE}"
 }
 
 build_profile_args() {
   local deploy_mode extra_profiles
   deploy_mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
   extra_profiles="$(get_env_val "EXTRA_PROFILES" "radius")"
-  local args=(--profile "${deploy_mode}")
+  local args=()
+  local p
+  IFS=',' read -ra mode_list <<< "${deploy_mode}"
+  for p in "${mode_list[@]}"; do
+    p="$(echo "${p}" | tr -d '[:space:]')"
+    [[ -n "${p}" ]] && args+=(--profile "${p}")
+  done
   IFS=',' read -ra list <<< "${extra_profiles}"
   for p in "${list[@]}"; do
     p="$(echo "${p}" | tr -d '[:space:]')"
     [[ -n "${p}" ]] && args+=(--profile "${p}")
   done
+  echo "${args[*]}"
+}
+
+compose_file_args() {
+  local deploy_mode
+  deploy_mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+  local args=(-f "${COMPOSE_FILE}")
+  if [[ ",${deploy_mode}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose.lan-cwmp.yml" ]]; then
+    args+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
+  fi
   echo "${args[*]}"
 }
 
@@ -159,18 +181,32 @@ execute_update() {
     else
       rm -f "${tmp_compose}"
     fi
+    local tmp_lan="${ROOT_DIR}/docker-compose.lan-cwmp.yml.tmp"
+    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.lan-cwmp.yml" -o "${tmp_lan}" 2>>"${LOG_FILE}" && [[ -s "${tmp_lan}" ]]; then
+      mv -f "${tmp_lan}" "${ROOT_DIR}/docker-compose.lan-cwmp.yml"
+    else
+      rm -f "${tmp_lan}"
+    fi
   fi
   set_env_val "SENTRAACS_VERSION" "${tag}"
 
-  local pull_ok=0
+  local pull_targets=("sentraacs-app")
+  local update_targets=("sentraacs-app")
+  if [[ "${prof_str}" == *"tr069"* ]]; then
+    pull_targets+=("rustacs")
+    update_targets+=("rustacs")
+  fi
+
+  local file_str pull_ok=0
+  file_str="$(compose_file_args)"
   # shellcheck disable=SC2086
-  if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable sentraacs-app >>"${LOG_FILE}" 2>&1; then
+  if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable "${pull_targets[@]}" >>"${LOG_FILE}" 2>&1; then
     pull_ok=1
   elif [[ "${tag}" != "latest" ]]; then
     echo "[Updater] Tag ${tag} belum tersedia, mencoba latest..." >>"${LOG_FILE}"
     set_env_val "SENTRAACS_VERSION" "latest"
     # shellcheck disable=SC2086
-    if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable sentraacs-app >>"${LOG_FILE}" 2>&1; then
+    if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} pull --ignore-buildable "${pull_targets[@]}" >>"${LOG_FILE}" 2>&1; then
       pull_ok=1
     fi
   fi
@@ -179,7 +215,7 @@ execute_update() {
   if [[ "${pull_ok}" -eq 1 ]]; then
     write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Me-restart container sentraacs-app..." "${started_at}" ""
     # shellcheck disable=SC2086
-    if docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps sentraacs-app >>"${LOG_FILE}" 2>&1; then
+    if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps "${update_targets[@]}" >>"${LOG_FILE}" 2>&1; then
       update_ok=1
     fi
   fi

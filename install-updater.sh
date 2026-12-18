@@ -22,7 +22,7 @@ if [[ ! -f "${SCRIPT_PATH}" ]]; then
 fi
 
 mkdir -p "${UPDATER_DIR}"
-chmod 777 "${UPDATER_DIR}"
+chmod 775 "${UPDATER_DIR}"
 chmod +x "${SCRIPT_PATH}"
 
 cat > "${UNIT_PATH}" <<EOF

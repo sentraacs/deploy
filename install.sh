@@ -147,11 +147,59 @@ gen_secret() {
 set_env_val() {
   local key="$1"
   local val="$2"
-  if grep -qE "^${key}=" "${ENV_FILE}"; then
-    sed -i "s|^${key}=.*|${key}=${val}|" "${ENV_FILE}"
-  else
-    echo "${key}=${val}" >> "${ENV_FILE}"
+  local tmp_env="${ENV_FILE}.tmp.$$"
+  if [[ ! -f "${ENV_FILE}" ]]; then
+    : > "${ENV_FILE}"
   fi
+  ENV_KEY="${key}" ENV_VAL="${val}" awk '
+    BEGIN { k = ENVIRON["ENV_KEY"]; v = ENVIRON["ENV_VAL"]; found = 0 }
+    index($0, k "=") == 1 {
+      print k "=" v
+      found = 1
+      next
+    }
+    { print }
+    END { if (!found) print k "=" v }
+  ' "${ENV_FILE}" > "${tmp_env}" && mv -f "${tmp_env}" "${ENV_FILE}"
+}
+
+derive_root_domain() {
+  local raw="${1:-}"
+  raw="${raw#https://}"
+  raw="${raw#http://}"
+  raw="${raw%%/*}"
+  raw="${raw%%:*}"
+  raw="${raw,,}"
+  raw="${raw#www.}"
+  if [[ -z "${raw}" || "${raw}" == "localhost" || "${raw}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    echo ""
+    return
+  fi
+  local IFS='.'
+  read -ra parts <<< "${raw}"
+  local n=${#parts[@]}
+  if [[ ${n} -lt 2 ]]; then
+    echo ""
+    return
+  fi
+  local min_root=2
+  if [[ ${n} -ge 3 ]]; then
+    local tail2="${parts[$((n-2))]}.${parts[$((n-1))]}"
+    case "${tail2}" in
+      co.id|my.id|or.id|web.id|net.id|ac.id|sch.id|go.id|biz.id|ponpes.id|com.sg|com.my|co.uk|com.au)
+        min_root=3
+        ;;
+    esac
+  fi
+  if [[ ${n} -gt ${min_root} ]]; then
+    case "${parts[0]}" in
+      erp|billing|panel|app|acs|admin|dashboard|portal|noc)
+        echo "${parts[*]:1}"
+        return
+        ;;
+    esac
+  fi
+  echo "${raw}"
 }
 
 detect_lan_ip() {
@@ -179,7 +227,7 @@ check_port_free() {
 
 clear 2>/dev/null || true
 echo -e "${CYAN}====================================================================${NC}"
-echo -e "${WHITE}  SentraACS Platform Installer (Billing + FreeRADIUS + GenieACS)${NC}"
+echo -e "${WHITE}  SentraACS Platform Installer (Billing + FreeRADIUS + RustACS)${NC}"
 echo -e "${CYAN}====================================================================${NC}"
 echo ""
 echo -e "${YELLOW}[PERSIAPAN SEBELUM MULAI]${NC}"
@@ -292,7 +340,7 @@ if [[ "${RAM_MB}" -lt 1800 ]]; then
   echo -e "${YELLOW}  [REKOMENDASI HARDWARE — MODE RINGAN (RAM < 2 GB)]${NC}"
   echo -e "  RAM terdeteksi ${WHITE}${RAM_MB} MB${NC}. Agar STB/Mini PC tetap stabil dan tidak hang:"
   echo -e "   ${GREEN}+ Aktif     :${NC} Billing, Voucher Hotspot, Pelanggan, FreeRADIUS, Laporan Keuangan"
-  echo -e "   ${RED}- Nonaktif  :${NC} GenieACS TR-069 (MongoDB), WhatsApp Gateway (WAHA), VPN Server"
+  echo -e "   ${RED}- Nonaktif  :${NC} RustACS TR-069, WhatsApp Gateway (WAHA), VPN Server"
   if [[ "${SWAP_MB}" -lt 1024 && "${EUID}" -eq 0 && ! -f /swapfile ]]; then
     echo ""
     read -r -p "$(echo -e "${YELLOW}  Buat Swap 2 GB otomatis agar sistem lebih lega? [Y/n]: ${NC}")" MK_SWAP
@@ -304,7 +352,7 @@ if [[ "${RAM_MB}" -lt 1800 ]]; then
 else
   echo -e "${GREEN}  [REKOMENDASI HARDWARE — VERSI FULL (RAM >= 2 GB)]${NC}"
   echo -e "  RAM terdeteksi ${WHITE}${RAM_MB} MB${NC}. Perangkat siap menjalankan ${WHITE}Versi Full${NC}"
-  echo -e "  (Billing + FreeRADIUS + GenieACS TR-069 + WhatsApp WAHA + VPN)."
+  echo -e "  (Billing + FreeRADIUS + RustACS TR-069 + WhatsApp WAHA + VPN)."
 fi
 
 echo ""
@@ -337,7 +385,7 @@ if [[ "${RECOMMENDED_TIER}" == "lite" ]]; then
 else
   echo ""
   echo "Pilih Paket Layanan:"
-  echo "  1) Mode Full (Billing + FreeRADIUS + TR-069 GenieACS + WAHA) [Direkomendasikan]"
+  echo "  1) Mode Full (Billing + FreeRADIUS + TR-069 RustACS + WAHA) [Direkomendasikan]"
   echo "  2) Mode Ringan (Billing + Voucher Hotspot + FreeRADIUS saja)"
   read -r -p "Masukkan pilihan [1-2] (default: 1): " TIER_CHOICE
   TIER_CHOICE="${TIER_CHOICE:-1}"
@@ -360,7 +408,11 @@ if [[ ! -f "${ENV_FILE}" ]]; then
   set_env_val "ENCRYPTION_KEY" "$(gen_secret)"
   set_env_val "POSTGRES_PASSWORD" "$(gen_secret | cut -c1-24)"
   set_env_val "RADIUS_DB_PASSWORD" "$(gen_secret | cut -c1-24)"
-  set_env_val "GENIEACS_EXT_SECRET" "$(gen_secret | cut -c1-24)"
+  set_env_val "GENIEACS_NBI_URL" "http://rustacs:7557"
+  set_env_val "SENTRA_CWMP_USERNAME" "sentra_cwmp"
+  set_env_val "SENTRA_CWMP_PASSWORD" "$(gen_secret | cut -c1-24)"
+  set_env_val "NBI_GATEWAY_PUBLIC_PORT" "8758"
+  set_env_val "GENIEACS_NBI_GATEWAY_PORT" "8978"
   set_env_val "WAHA_API_KEY" "$(gen_secret | cut -c1-24)"
   chmod 600 "${ENV_FILE}"
 fi
@@ -405,10 +457,21 @@ case "${MODE_CHOICE}" in
     DEPLOY_PROFILE="public-vps"
     read -r -p "  Domain aplikasi (disarankan domain Cloudflare DNS, atau ':80' via IP): " DOMAIN_VAL
     DOMAIN_VAL="${DOMAIN_VAL:-:80}"
+    DOMAIN_VAL="${DOMAIN_VAL#https://}"
+    DOMAIN_VAL="${DOMAIN_VAL#http://}"
+    DOMAIN_VAL="${DOMAIN_VAL%/}"
     set_env_val "APP_DOMAIN" "${DOMAIN_VAL}"
+    set_env_val "CADDY_ADDRESS" ""
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
+    ROOT_DOM="$(derive_root_domain "${DOMAIN_VAL}")"
+    if [[ -n "${ROOT_DOM}" ]]; then
+      set_env_val "NBI_DOMAIN" "nbi.${ROOT_DOM}"
+      set_env_val "REMOTE_PROXY_DOMAIN" "remote.${ROOT_DOM}"
+      echo -e "  ${GREEN}[OK]${NC} Subdomain NBI (nbi.${ROOT_DOM}) & Remote ONT (*.remote.${ROOT_DOM}) disiapkan untuk aktivasi di Web UI."
+    fi
     if [[ -n "${PUB_IP}" ]]; then
       LAN_IP="${PUB_IP}"
+      set_env_val "VPS_PUBLIC_IP" "${PUB_IP}"
       echo -e "  ${GREEN}[OK]${NC} IP Publik terdeteksi: ${WHITE}${LAN_IP}${NC}"
     fi
     ;;
@@ -448,25 +511,19 @@ set_env_val "RADIUS_DEFAULT_SECRET" "${IN_RAD_SEC}"
 EXTRA_PROFILES="radius"
 if [[ "${INSTALL_TIER}" == "full" ]]; then
   EXTRA_PROFILES="radius,tr069,waha"
-  set_env_val "GENIEACS_CWMP_BIND_IP" "0.0.0.0"
-  set_env_val "GENIEACS_FS_BIND_IP" "0.0.0.0"
-  echo -e "  ${GREEN}[OK]${NC} Paket Full aktif otomatis: FreeRADIUS + GenieACS TR-069 (7547) + WhatsApp WAHA."
+  echo -e "  ${GREEN}[OK]${NC} Paket Full aktif otomatis: FreeRADIUS + RustACS TR-069 + WhatsApp WAHA."
 fi
 
 set_env_val "DEPLOY_PROFILE" "${DEPLOY_PROFILE}"
 set_env_val "EXTRA_PROFILES" "${EXTRA_PROFILES}"
 set_env_val "DEPLOY_MODE" "${DEPLOY_PROFILE}"
 set_env_val "LOCAL_LAN_IP" "${LAN_IP}"
-
-MONGO_IMG="mongo:7"
-if [[ "${ARCH_NAME}" == arm* || "${ARCH_NAME}" == aarch64* ]]; then
-  MONGO_IMG="mongo:4.4"
-elif ! grep -qw 'avx' /proc/cpuinfo 2>/dev/null; then
-  MONGO_IMG="mongo:4.4"
-fi
-set_env_val "MONGO_IMAGE" "${MONGO_IMG}"
-if [[ "${EXTRA_PROFILES}" == *"tr069"* && "${MONGO_IMG}" == "mongo:4.4" ]]; then
-  echo -e "  ${CYAN}[INFO]${NC} CPU/Arsitektur (${ARCH_NAME}) memakai ${WHITE}mongo:4.4${NC} untuk kompatibilitas STB Armbian / x86 non-AVX."
+set_env_val "GENIEACS_NBI_URL" "http://rustacs:7557"
+set_env_val "NBI_GATEWAY_PUBLIC_PORT" "8758"
+set_env_val "GENIEACS_NBI_GATEWAY_PORT" "8978"
+if ! grep -qE "^SENTRA_CWMP_PASSWORD=" "${ENV_FILE}" || grep -qE "^SENTRA_CWMP_PASSWORD=(change_me_cwmp_password)?$" "${ENV_FILE}"; then
+  set_env_val "SENTRA_CWMP_USERNAME" "sentra_cwmp"
+  set_env_val "SENTRA_CWMP_PASSWORD" "$(gen_secret | cut -c1-24)"
 fi
 
 if [[ "${EUID}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
@@ -500,11 +557,11 @@ if command -v ufw >/dev/null 2>&1; then
     ufw allow 1812/udp >/dev/null 2>&1 || true
     ufw allow 1813/udp >/dev/null 2>&1 || true
     ufw allow 3799/udp >/dev/null 2>&1 || true
-    [[ "${DEPLOY_PROFILE}" == "public-vps" ]] && ufw allow 443/tcp >/dev/null 2>&1 || true
-    [[ "${EXTRA_PROFILES}" == *"tr069"* ]] && ufw allow 7547/tcp >/dev/null 2>&1 || true
-    [[ "${EXTRA_PROFILES}" == *"vpn-openvpn"* ]] && ufw allow 1194/tcp >/dev/null 2>&1 || true
-    [[ "${EXTRA_PROFILES}" == *"vpn-accel"* ]] && { ufw allow 8443/tcp >/dev/null 2>&1 || true; ufw allow 1701/udp >/dev/null 2>&1 || true; }
-    [[ "${EXTRA_PROFILES}" == *"vpn-wireguard"* ]] && ufw allow 51820/udp >/dev/null 2>&1 || true
+    [[ "${DEPLOY_PROFILE}" == "public-vps" ]] && {
+      ufw allow 443/tcp >/dev/null 2>&1 || true
+      ufw allow 443/udp >/dev/null 2>&1 || true
+      ufw allow 8758/tcp >/dev/null 2>&1 || true
+    }
     ufw --force enable >/dev/null 2>&1 || true
     echo -e "  ${GREEN}[OK]${NC} Firewall UFW aktif dan seluruh port layanan sudah dibuka."
   fi
@@ -536,11 +593,17 @@ for p in "${P_LIST[@]}"; do
   [[ -n "${p}" ]] && PROFILE_ARGS+=(--profile "${p}")
 done
 
+COMPOSE_FILES=(-f "${ROOT_DIR}/docker-compose.yml")
+if [[ ",${DEPLOY_PROFILE}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose.lan-cwmp.yml" ]]; then
+  COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
+fi
+
+mkdir -p "${ROOT_DIR}/caddy-sites" "${ROOT_DIR}/updater"
 cd "${ROOT_DIR}"
 run_with_spinner "Menarik pre-built image SentraACS..." \
-  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull --ignore-buildable
+  docker compose "${COMPOSE_FILES[@]}" --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull --ignore-buildable
 if ! run_with_spinner "Menjalankan container SentraACS..." \
-  docker compose --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d --build; then
+  docker compose "${COMPOSE_FILES[@]}" --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d --build; then
   echo ""
   echo -e "${YELLOW}--- Log terakhir sentraacs-app ---${NC}"
   docker logs --tail 35 sentraacs-app 2>&1 || true
@@ -575,9 +638,11 @@ if [[ "${EUID}" -eq 0 ]]; then
   fi
 fi
 
-clear 2>/dev/null || true
+if [[ ${HEALTH_OK} -eq 1 ]]; then
+  clear 2>/dev/null || true
+fi
 echo -e "${GREEN}====================================================================${NC}"
-echo -e "${WHITE}  INSTALASI SELESAI — SIAP PAKAI (TERIMA BERES)${NC}"
+echo -e "${WHITE}  INSTALASI SELESAI - SIAP PAKAI (TERIMA BERES)${NC}"
 echo -e "${GREEN}====================================================================${NC}"
 if [[ "${DEPLOY_PROFILE}" == *"local-cloudflare"* ]]; then
   if [[ -n "${CF_DOMAIN:-}" ]]; then
@@ -597,10 +662,11 @@ echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
 echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
 echo -e "     ${DIM}Simpan kredensial ini. Jika lupa, reset password via: sudo sentra -> menu (5)${NC}"
 echo ""
-echo -e "  2. Config MikroTik & VPN   : kelola langsung dari menu web Router & NAS / Server & Engine"
-echo -e "     ${DIM}(VPN Server & toggle WAHA/TR-069 juga bisa diinstal/uninstall lewat 'sudo sentra' -> menu 13)${NC}"
+echo -e "  2. Config NBI, Remote ONT & MikroTik : kelola langsung dari menu Web Dashboard"
+echo -e "     ${DIM}(Pengaturan -> Server GenieACS untuk aktifkan Gateway NBI & Wildcard Remote ONT)${NC}"
+echo -e "     ${DIM}(VPN Server & toggle WAHA/TR-069 dapat diatur lewat 'sudo sentra' -> menu 8)${NC}"
 if [[ "${DEPLOY_PROFILE}" == "public-vps" ]]; then
-  echo -e "  ${YELLOW}   *Catatan Cloud Firewall : pastikan port 80,443/tcp, 1812,1813,3799/udp, 7547/tcp dibuka di Security Group (AWS/GCP/Tencent/Alibaba).${NC}"
+  echo -e "  ${YELLOW}   *Catatan Cloud Firewall : pastikan port 80,443/tcp, 1812,1813,3799/udp (opsional 8758/tcp untuk NBI Gateway HTTPS) dibuka di Security Group (AWS/GCP/Tencent/Alibaba).${NC}"
 fi
 echo -e "  3. Panel Kontrol Terminal  : ketik ${CYAN}sentra${NC}"
 echo -e "  4. File Konfigurasi        : ${ENV_FILE}"
