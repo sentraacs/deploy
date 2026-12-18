@@ -5,6 +5,8 @@ set -euo pipefail
 # Runs on host via systemd so replacing sentraacs-app container never aborts updates.
 
 ROOT_DIR="${SENTRAACS_ROOT:-/opt/sentraacs}"
+SCRIPT_PATH="${ROOT_DIR}/sentraacs-updater.sh"
+INIT_SCRIPT_HASH="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | awk '{print $1}' || true)"
 COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
 ENV_FILE="${ROOT_DIR}/.env"
 UPDATER_DIR="${ROOT_DIR}/updater"
@@ -187,6 +189,13 @@ execute_update() {
     else
       rm -f "${tmp_lan}"
     fi
+    local tmp_updater="${SCRIPT_PATH}.tmp"
+    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentraacs-updater.sh" -o "${tmp_updater}" 2>>"${LOG_FILE}" && [[ -s "${tmp_updater}" ]] && bash -n "${tmp_updater}" 2>>"${LOG_FILE}"; then
+      chmod +x "${tmp_updater}" 2>/dev/null || true
+      mv -f "${tmp_updater}" "${SCRIPT_PATH}"
+    else
+      rm -f "${tmp_updater}"
+    fi
   fi
   set_env_val "SENTRAACS_VERSION" "${tag}"
 
@@ -195,6 +204,10 @@ execute_update() {
   if [[ "${prof_str}" == *"tr069"* ]]; then
     pull_targets+=("rustacs")
     update_targets+=("rustacs")
+  fi
+  if [[ "${prof_str}" == *"radius"* ]]; then
+    pull_targets+=("freeradius")
+    update_targets+=("freeradius")
   fi
 
   local file_str pull_ok=0
@@ -263,6 +276,13 @@ while true; do
   if [[ -f "${TRIGGER_FILE}" ]]; then
     mv -f "${TRIGGER_FILE}" "${ACTIVE_FILE}"
     execute_update || true
+    if [[ -n "${INIT_SCRIPT_HASH}" && -f "${SCRIPT_PATH}" ]]; then
+      cur_hash="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | awk '{print $1}' || true)"
+      if [[ -n "${cur_hash}" && "${cur_hash}" != "${INIT_SCRIPT_HASH}" ]]; then
+        echo "[sentraacs-updater] Script updated on disk, reloading daemon..."
+        exec /usr/bin/env bash "${SCRIPT_PATH}"
+      fi
+    fi
   fi
 
   sleep 5

@@ -531,6 +531,7 @@ action_update_system() {
   local extra pull_list=("sentraacs-app")
   extra="$(get_env_val "EXTRA_PROFILES" "radius")"
   [[ ",${extra}," == *",tr069,"* ]] && pull_list+=("rustacs")
+  [[ ",${extra}," == *",radius,"* ]] && pull_list+=("freeradius")
 
   if [[ -d "${ROOT_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
     run_with_spinner "Menarik pembaruan konfigurasi deploy..." git -C "${ROOT_DIR}" pull --ff-only || true
