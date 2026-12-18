@@ -2,3 +2,6 @@ services:
   rustacs:
     ports:
       - "${LOCAL_LAN_IP:-127.0.0.1}:7547:7547/tcp"
+  sentraacs-app:
+    ports:
+      - "${LOCAL_LAN_IP:-127.0.0.1}:${REMOTE_LOCAL_PORT_START:-18900}-${REMOTE_LOCAL_PORT_END:-18909}:${REMOTE_LOCAL_PORT_START:-18900}-${REMOTE_LOCAL_PORT_END:-18909}/tcp"

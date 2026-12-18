@@ -479,13 +479,21 @@ case "${MODE_CHOICE}" in
     DEPLOY_PROFILE="local-lan,local-cloudflare"
     set_env_val "RADIUS_BIND_IP" "0.0.0.0"
     set_env_val "CADDY_ADDRESS" ":80"
-    echo -e "  ${GREEN}[OK]${NC} RADIUS via LAN aktif di IP ${WHITE}${LAN_IP}${NC} (port 1812/1813)."
+    read -r -p "  IP LAN server untuk akses lokal, RADIUS & TR-069 [${LAN_IP}]: " IN_LAN_IP
+    LAN_IP="${IN_LAN_IP:-${LAN_IP}}"
+    echo -e "  ${GREEN}[OK]${NC} RADIUS & CWMP LAN aktif di IP ${WHITE}${LAN_IP}${NC}."
     read -r -p "  Domain publik Cloudflare Tunnel (mis. billing.ispanda.com, opsional): " CF_DOMAIN
     CF_DOMAIN="${CF_DOMAIN#https://}"
     CF_DOMAIN="${CF_DOMAIN#http://}"
     CF_DOMAIN="${CF_DOMAIN%/}"
     if [[ -n "${CF_DOMAIN}" ]]; then
       set_env_val "APP_DOMAIN" "${CF_DOMAIN}"
+      ROOT_DOM="$(derive_root_domain "${CF_DOMAIN}")"
+      if [[ -n "${ROOT_DOM}" ]]; then
+        set_env_val "NBI_DOMAIN" "nbi.${ROOT_DOM}"
+        set_env_val "REMOTE_PROXY_DOMAIN" "${ROOT_DOM}"
+        echo -e "  ${GREEN}[OK]${NC} Subdomain NBI (nbi.${ROOT_DOM}) & Remote ONT (*.${ROOT_DOM}) disiapkan untuk Cloudflare Tunnel."
+      fi
     else
       set_env_val "APP_DOMAIN" ":80"
     fi
@@ -562,6 +570,10 @@ if command -v ufw >/dev/null 2>&1; then
       ufw allow 443/udp >/dev/null 2>&1 || true
       ufw allow 8758/tcp >/dev/null 2>&1 || true
     }
+    if [[ ",${DEPLOY_PROFILE}," == *",local-lan,"* ]]; then
+      [[ ",${EXTRA_PROFILES}," == *",tr069,"* ]] && ufw allow 7547/tcp >/dev/null 2>&1 || true
+      [[ "${DEPLOY_PROFILE}" == "local-lan" ]] && ufw allow 18900:18909/tcp >/dev/null 2>&1 || true
+    fi
     ufw --force enable >/dev/null 2>&1 || true
     echo -e "  ${GREEN}[OK]${NC} Firewall UFW aktif dan seluruh port layanan sudah dibuka."
   fi
@@ -652,11 +664,18 @@ if [[ "${DEPLOY_PROFILE}" == *"local-cloudflare"* ]]; then
     echo -e "  1. Dashboard Admin / Kasir   : ${CYAN}http://${LAN_IP}${NC}"
   fi
   echo -e "     Target Service Cloudflare : ${WHITE}http://sentraacs-app:8080${NC}"
+  if [[ ",${EXTRA_PROFILES}," == *",tr069,"* ]]; then
+    echo -e "     RustACS CWMP (ONT LAN)    : ${WHITE}http://${LAN_IP}:7547${NC}"
+  fi
 elif [[ "${DEPLOY_PROFILE}" == "public-vps" && -n "${DOMAIN_VAL:-}" && "${DOMAIN_VAL}" != ":80" ]]; then
   echo -e "  1. Dashboard Admin / Kasir : ${CYAN}https://${DOMAIN_VAL}${NC}"
   echo -e "     ${DIM}*(Jika memakai Cloudflare Proxy / awan oranye, wajib set SSL/TLS ke Full (Strict) agar tidak redirect loop)*${NC}"
 else
   echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
+  if [[ ",${DEPLOY_PROFILE}," == *",tr069,"* ]]; then
+    echo -e "     RustACS CWMP (ONT LAN)    : ${WHITE}http://${LAN_IP}:7547${NC}"
+    echo -e "     Remote Web UI ONT (LAN)   : ${WHITE}Port 18900-18909/tcp${NC} ${DIM}(otomatis via tombol Remote di Web)${NC}"
+  fi
 fi
 echo -e "     Username                : ${WHITE}${IN_ADMIN_USER}${NC}"
 echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"

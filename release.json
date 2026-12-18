@@ -1,13 +1,10 @@
 {
-  "latest_version": "1.3.1",
-  "released_at": "2026-12-18T11:15:00Z",
+  "latest_version": "1.3.2",
+  "released_at": "2026-12-18T15:00:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "rustacs_engine": "headless",
   "changelog": [
-    "Perbaikan FreeRADIUS untuk username PPPoE berkarakter khusus dan format @realm tanpa titik (seperti @dubainet, @pop-jkt) dengan auto_escape PostgreSQL, relaksasi filter_username, serta penonaktifan suffix dan strip .ppp",
-    "Kelengkapan data Layanan (Called-Station-Id) dan MAC Address (Calling-Station-Id) pada Log Radius serta pemendekan label menu sidebar menjadi Log Radius",
-    "Penambahan double-check duplikat username pelanggan (case-insensitive) dan cek silang Voucher Hotspot aktif secara real-time di form maupun backend Billing, PSB, dan Import",
-    "Pembaruan host updater dan CLI agar container freeradius ikut diperbarui otomatis saat profil radius aktif"
+    "Perbaikan bug sinkronisasi autentikasi CWMP dan koneksi RustACS"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

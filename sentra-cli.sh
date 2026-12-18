@@ -331,6 +331,7 @@ SQL
 
 apply_domain_subdomains_hint() {
   local dom="$1"
+  local mode="${2:-$(get_env_val "DEPLOY_PROFILE" "public-vps")}"
   local root_dom
   root_dom="$(derive_root_domain "${dom}")"
   if [[ -z "${root_dom}" ]]; then
@@ -340,7 +341,11 @@ apply_domain_subdomains_hint() {
   cur_nbi="$(get_env_val "NBI_DOMAIN" "")"
   cur_rem="$(get_env_val "REMOTE_PROXY_DOMAIN" "")"
   [[ -z "${cur_nbi}" ]] && set_env_val "NBI_DOMAIN" "nbi.${root_dom}"
-  [[ -z "${cur_rem}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "remote.${root_dom}"
+  if [[ "${mode}" == *"local-cloudflare"* ]]; then
+    [[ -z "${cur_rem}" || "${cur_rem}" == "remote.${root_dom}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "${root_dom}"
+  else
+    [[ -z "${cur_rem}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "remote.${root_dom}"
+  fi
 }
 
 ensure_public_vps_ufw() {
@@ -349,6 +354,20 @@ ensure_public_vps_ufw() {
     ufw allow 443/tcp >/dev/null 2>&1 || true
     ufw allow 443/udp >/dev/null 2>&1 || true
     ufw allow 8758/tcp >/dev/null 2>&1 || true
+  fi
+}
+
+ensure_local_lan_ufw() {
+  local extra mode
+  extra="$(get_env_val "EXTRA_PROFILES" "radius")"
+  mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if [[ ",${extra}," == *",tr069,"* ]]; then
+      ufw allow 7547/tcp >/dev/null 2>&1 || true
+    fi
+    if [[ "${mode}" == "local-lan" ]]; then
+      ufw allow 18900:18909/tcp >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -416,6 +435,8 @@ action_domain_mode_port() {
           set_env_val "DEPLOY_MODE" "local-lan"
           set_env_val "APP_DOMAIN" ":80"
           set_env_val "CADDY_ADDRESS" ""
+          set_env_val "LOCAL_LAN_IP" "${lan_ip}"
+          ensure_local_lan_ufw
           ;;
         2)
           set_env_val "DEPLOY_PROFILE" "public-vps"
@@ -426,20 +447,23 @@ action_domain_mode_port() {
           dom="${dom#http://}"
           dom="${dom%/}"
           [[ -n "${dom}" ]] && set_env_val "APP_DOMAIN" "${dom}"
-          [[ -n "${dom}" ]] && apply_domain_subdomains_hint "${dom}"
+          [[ -n "${dom}" ]] && apply_domain_subdomains_hint "${dom}" "public-vps"
           ensure_public_vps_ufw
           ;;
         3)
           set_env_val "DEPLOY_PROFILE" "local-lan,local-cloudflare"
           set_env_val "DEPLOY_MODE" "local-lan,local-cloudflare"
           set_env_val "CADDY_ADDRESS" ":80"
+          set_env_val "LOCAL_LAN_IP" "${lan_ip}"
           read -r -p "Domain publik Cloudflare Tunnel (mis. billing.ispanda.com): " cf_dom
           cf_dom="${cf_dom#https://}"
           cf_dom="${cf_dom#http://}"
           cf_dom="${cf_dom%/}"
           [[ -n "${cf_dom}" ]] && set_env_val "APP_DOMAIN" "${cf_dom}"
+          [[ -n "${cf_dom}" ]] && apply_domain_subdomains_hint "${cf_dom}" "local-lan,local-cloudflare"
           read -r -p "Masukkan CLOUDFLARE_TUNNEL_TOKEN: " tok
           [[ -n "${tok}" ]] && set_env_val "CLOUDFLARE_TUNNEL_TOKEN" "${tok}"
+          ensure_local_lan_ufw
           ;;
         4)
           set_env_val "DEPLOY_PROFILE" "local-relay"
@@ -519,6 +543,11 @@ action_toggle_optional_services() {
   fi
 
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    local mode
+    mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+    if [[ "${on_tr}" == "1" && ",${mode}," == *",local-lan,"* ]]; then
+      ufw allow 7547/tcp >/dev/null 2>&1 || true
+    fi
     [[ "${on_wg}" == "1" ]] && ufw allow 51820/udp >/dev/null 2>&1 || true
     [[ "${on_ovpn}" == "1" ]] && ufw allow 1194/tcp >/dev/null 2>&1 || true
     [[ "${on_acc}" == "1" ]] && { ufw allow 8443/tcp >/dev/null 2>&1 || true; ufw allow 1701/udp >/dev/null 2>&1 || true; }
@@ -708,7 +737,7 @@ action_uninstall() {
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     read -r -p "Tutup kembali port firewall UFW khusus SentraACS (RADIUS/NBI/VPN)? [y/N]: " rm_ufw
     if [[ "${rm_ufw,,}" == "y" ]]; then
-      for p in "1812/udp" "1813/udp" "3799/udp" "7547/tcp" "8758/tcp" "1194/tcp" "8443/tcp" "1701/udp" "51820/udp"; do
+      for p in "1812/udp" "1813/udp" "3799/udp" "7547/tcp" "8758/tcp" "1194/tcp" "8443/tcp" "1701/udp" "51820/udp" "18900:18909/tcp"; do
         ufw delete allow "${p}" >/dev/null 2>&1 || true
       done
     fi
