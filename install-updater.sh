@@ -22,6 +22,7 @@ if [[ ! -f "${SCRIPT_PATH}" ]]; then
 fi
 
 mkdir -p "${UPDATER_DIR}"
+chown -R 100:101 "${UPDATER_DIR}" 2>/dev/null || true
 chmod 775 "${UPDATER_DIR}"
 chmod +x "${SCRIPT_PATH}"
 
