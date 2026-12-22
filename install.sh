@@ -561,7 +561,21 @@ if command -v ufw >/dev/null 2>&1; then
   OPEN_UFW="${OPEN_UFW:-Y}"
   if [[ "${OPEN_UFW,,}" == "y" ]]; then
     ufw allow 22/tcp >/dev/null 2>&1 || true
+    # Auto-detect custom SSH ports (sshd config & active session) so custom SSH is never locked out.
+    while read -r ssh_port; do
+      if [[ "${ssh_port}" =~ ^[0-9]+$ ]] && (( ssh_port >= 1 && ssh_port <= 65535 )); then
+        ufw allow "${ssh_port}/tcp" >/dev/null 2>&1 || true
+      fi
+    done < <(
+      {
+        sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'
+        if [[ -n "${SSH_CONNECTION:-}" ]]; then
+          echo "${SSH_CONNECTION}" | awk '{ print $4 }'
+        fi
+      } | sort -u
+    )
     ufw allow 80/tcp >/dev/null 2>&1 || true
+    ufw allow from 172.16.0.0/12 to any port 161 proto udp >/dev/null 2>&1 || true
     ufw allow 1812/udp >/dev/null 2>&1 || true
     ufw allow 1813/udp >/dev/null 2>&1 || true
     ufw allow 3799/udp >/dev/null 2>&1 || true
@@ -569,6 +583,9 @@ if command -v ufw >/dev/null 2>&1; then
       ufw allow 443/tcp >/dev/null 2>&1 || true
       ufw allow 443/udp >/dev/null 2>&1 || true
       ufw allow 8758/tcp >/dev/null 2>&1 || true
+      ufw allow 8443/tcp >/dev/null 2>&1 || true
+      ufw allow 51820/udp >/dev/null 2>&1 || true
+      ufw allow 1194/tcp >/dev/null 2>&1 || true
     }
     if [[ ",${DEPLOY_PROFILE}," == *",local-lan,"* ]]; then
       [[ ",${EXTRA_PROFILES}," == *",tr069,"* ]] && ufw allow 7547/tcp >/dev/null 2>&1 || true
@@ -577,6 +594,14 @@ if command -v ufw >/dev/null 2>&1; then
     ufw --force enable >/dev/null 2>&1 || true
     echo -e "  ${GREEN}[OK]${NC} Firewall UFW aktif dan seluruh port layanan sudah dibuka."
   fi
+fi
+
+# Ensure PPP kernel modules required by Accel-PPP SSTP/L2TP are loaded and persistent across reboots.
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe ppp_generic >/dev/null 2>&1 || true
+  modprobe ppp_async >/dev/null 2>&1 || true
+  mkdir -p /etc/modules-load.d
+  printf 'ppp_generic\nppp_async\n' > /etc/modules-load.d/sentraacs-ppp.conf
 fi
 
 # ==============================================================================
