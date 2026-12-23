@@ -76,6 +76,8 @@ services:
       DB_PATH: /data/rustacs.db
       CWMP_USERNAME: ${SENTRA_CWMP_USERNAME:-}
       CWMP_PASSWORD: ${SENTRA_CWMP_PASSWORD:-}
+      CR_USERNAME: ${SENTRA_CR_USERNAME:-}
+      CR_PASSWORD: ${SENTRA_CR_PASSWORD:-}
       TZ: ${TZ:-Asia/Jakarta}
     volumes:
       - rustacs_data:/data
@@ -106,7 +108,7 @@ services:
     image: ghcr.io/sentraacs/freeradius:3.2
     container_name: sentraacs-freeradius
     restart: unless-stopped
-    mem_limit: 128m
+    mem_limit: 256m
     cap_add:
       - NET_ADMIN
     logging: *default-logging
