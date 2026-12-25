@@ -195,6 +195,12 @@ build_profile_args() {
     p="$(echo "${p}" | tr -d '[:space:]')"
     [[ -n "${p}" ]] && args+=(--profile "${p}")
   done
+  if docker inspect sentraacs-freeradius >/dev/null 2>&1 && [[ " ${args[*]} " != *"--profile radius "* ]]; then
+    args+=(--profile radius)
+  fi
+  if docker inspect rustacs >/dev/null 2>&1 && [[ " ${args[*]} " != *"--profile tr069 "* ]]; then
+    args+=(--profile tr069)
+  fi
   echo "${args[*]}"
 }
 
@@ -559,15 +565,49 @@ action_toggle_optional_services() {
 action_update_system() {
   local extra pull_list=("sentraacs-app")
   extra="$(get_env_val "EXTRA_PROFILES" "radius")"
-  [[ ",${extra}," == *",tr069,"* ]] && pull_list+=("rustacs")
-  [[ ",${extra}," == *",radius,"* ]] && pull_list+=("freeradius")
+  if [[ ",${extra}," == *",tr069,"* ]] || docker inspect rustacs >/dev/null 2>&1; then
+    pull_list+=("rustacs")
+  fi
+  if [[ ",${extra}," == *",radius,"* ]] || docker inspect sentraacs-freeradius >/dev/null 2>&1; then
+    pull_list+=("freeradius")
+  fi
 
   if [[ -d "${ROOT_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
     run_with_spinner "Menarik pembaruan konfigurasi deploy..." git -C "${ROOT_DIR}" pull --ff-only || true
+  else
+    run_with_spinner "Menyinkronkan konfigurasi & skrip deploy..." bash -c '
+      root_dir="$1"
+      tmp_compose="${root_dir}/docker-compose.yml.tmp"
+      if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.yml" -o "${tmp_compose}" && [[ -s "${tmp_compose}" ]]; then
+        mv -f "${tmp_compose}" "${root_dir}/docker-compose.yml"
+      else
+        rm -f "${tmp_compose}"
+      fi
+      tmp_lan="${root_dir}/docker-compose.lan-cwmp.yml.tmp"
+      if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.lan-cwmp.yml" -o "${tmp_lan}" && [[ -s "${tmp_lan}" ]]; then
+        mv -f "${tmp_lan}" "${root_dir}/docker-compose.lan-cwmp.yml"
+      else
+        rm -f "${tmp_lan}"
+      fi
+      tmp_updater="${root_dir}/sentraacs-updater.sh.tmp"
+      if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentraacs-updater.sh" -o "${tmp_updater}" && [[ -s "${tmp_updater}" ]] && bash -n "${tmp_updater}"; then
+        chmod +x "${tmp_updater}" 2>/dev/null || true
+        mv -f "${tmp_updater}" "${root_dir}/sentraacs-updater.sh"
+      else
+        rm -f "${tmp_updater}"
+      fi
+      tmp_cli="${root_dir}/sentra-cli.sh.tmp"
+      if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentra-cli.sh" -o "${tmp_cli}" && [[ -s "${tmp_cli}" ]] && bash -n "${tmp_cli}"; then
+        chmod +x "${tmp_cli}" 2>/dev/null || true
+        mv -f "${tmp_cli}" "${root_dir}/sentra-cli.sh"
+      else
+        rm -f "${tmp_cli}"
+      fi
+    ' _ "${ROOT_DIR}" || true
   fi
   set_env_val "SENTRAACS_VERSION" "latest"
   mkdir -p "${ROOT_DIR}/caddy-sites" "${ROOT_DIR}/updater"
-  run_with_spinner "Mengunduh image terbaru SentraACS..." dc_cmd pull --ignore-buildable "${pull_list[@]}"
+  run_with_spinner "Mengunduh image terbaru SentraACS (${pull_list[*]})..." dc_cmd pull --ignore-buildable "${pull_list[@]}"
   run_with_spinner "Menerapkan pembaruan container..." dc_cmd up -d --remove-orphans
 }
 

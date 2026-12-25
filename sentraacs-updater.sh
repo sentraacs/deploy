@@ -145,6 +145,49 @@ PY
   grep -oE "\"${field}\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$file" 2>/dev/null | head -n1 | sed -E 's/.*"([^"]*)"$/\1/' || true
 }
 
+sync_deploy_files() {
+  cd "${ROOT_DIR}"
+  if [[ -d "${ROOT_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
+    git -C "${ROOT_DIR}" pull --ff-only >>"${LOG_FILE}" 2>&1 || true
+    return
+  fi
+  local tmp_compose="${ROOT_DIR}/docker-compose.yml.tmp"
+  if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.yml" -o "${tmp_compose}" 2>>"${LOG_FILE}" && [[ -s "${tmp_compose}" ]]; then
+    mv -f "${tmp_compose}" "${COMPOSE_FILE}"
+  else
+    rm -f "${tmp_compose}"
+  fi
+  local tmp_lan="${ROOT_DIR}/docker-compose.lan-cwmp.yml.tmp"
+  if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.lan-cwmp.yml" -o "${tmp_lan}" 2>>"${LOG_FILE}" && [[ -s "${tmp_lan}" ]]; then
+    mv -f "${tmp_lan}" "${ROOT_DIR}/docker-compose.lan-cwmp.yml"
+  else
+    rm -f "${tmp_lan}"
+  fi
+  local tmp_cli="${ROOT_DIR}/sentra-cli.sh.tmp"
+  if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentra-cli.sh" -o "${tmp_cli}" 2>>"${LOG_FILE}" && [[ -s "${tmp_cli}" ]] && bash -n "${tmp_cli}" 2>>"${LOG_FILE}"; then
+    chmod +x "${tmp_cli}" 2>/dev/null || true
+    mv -f "${tmp_cli}" "${ROOT_DIR}/sentra-cli.sh"
+  else
+    rm -f "${tmp_cli}"
+  fi
+  local tmp_updater="${SCRIPT_PATH}.tmp"
+  if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentraacs-updater.sh" -o "${tmp_updater}" 2>>"${LOG_FILE}" && [[ -s "${tmp_updater}" ]] && bash -n "${tmp_updater}" 2>>"${LOG_FILE}"; then
+    chmod +x "${tmp_updater}" 2>/dev/null || true
+    mv -f "${tmp_updater}" "${SCRIPT_PATH}"
+  else
+    rm -f "${tmp_updater}"
+  fi
+}
+
+append_profile_if_missing() {
+  local prof_str_val="$1"
+  local profile_name="$2"
+  if [[ " ${prof_str_val} " != *"--profile ${profile_name} "* ]]; then
+    prof_str_val="${prof_str_val} --profile ${profile_name}"
+  fi
+  echo "${prof_str_val}"
+}
+
 execute_update() {
   local tid target_ver source started_at from_ver prof_str
   tid="$(read_trigger_field "${ACTIVE_FILE}" "id")"
@@ -170,42 +213,20 @@ execute_update() {
     tag="v${target_ver#v}"
   fi
 
-  : > "${LOG_FILE}"
   write_status "pulling" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Mengunduh image SentraACS ${tag}..." "${started_at}" ""
 
   cd "${ROOT_DIR}"
-  if [[ -d "${ROOT_DIR}/.git" ]] && command -v git >/dev/null 2>&1; then
-    git -C "${ROOT_DIR}" pull --ff-only >>"${LOG_FILE}" 2>&1 || true
-  else
-    local tmp_compose="${ROOT_DIR}/docker-compose.yml.tmp"
-    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.yml" -o "${tmp_compose}" 2>>"${LOG_FILE}" && [[ -s "${tmp_compose}" ]]; then
-      mv -f "${tmp_compose}" "${COMPOSE_FILE}"
-    else
-      rm -f "${tmp_compose}"
-    fi
-    local tmp_lan="${ROOT_DIR}/docker-compose.lan-cwmp.yml.tmp"
-    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/docker-compose.lan-cwmp.yml" -o "${tmp_lan}" 2>>"${LOG_FILE}" && [[ -s "${tmp_lan}" ]]; then
-      mv -f "${tmp_lan}" "${ROOT_DIR}/docker-compose.lan-cwmp.yml"
-    else
-      rm -f "${tmp_lan}"
-    fi
-    local tmp_updater="${SCRIPT_PATH}.tmp"
-    if curl -fsSL --max-time 15 "https://raw.githubusercontent.com/sentraacs/deploy/main/sentraacs-updater.sh" -o "${tmp_updater}" 2>>"${LOG_FILE}" && [[ -s "${tmp_updater}" ]] && bash -n "${tmp_updater}" 2>>"${LOG_FILE}"; then
-      chmod +x "${tmp_updater}" 2>/dev/null || true
-      mv -f "${tmp_updater}" "${SCRIPT_PATH}"
-    else
-      rm -f "${tmp_updater}"
-    fi
-  fi
   set_env_val "SENTRAACS_VERSION" "${tag}"
 
   local pull_targets=("sentraacs-app")
   local update_targets=("sentraacs-app")
-  if [[ "${prof_str}" == *"tr069"* ]]; then
+  if [[ " ${prof_str} " == *"--profile tr069 "* ]] || docker inspect rustacs >/dev/null 2>&1; then
+    prof_str="$(append_profile_if_missing "${prof_str}" "tr069")"
     pull_targets+=("rustacs")
     update_targets+=("rustacs")
   fi
-  if [[ "${prof_str}" == *"radius"* ]]; then
+  if [[ " ${prof_str} " == *"--profile radius "* ]] || docker inspect sentraacs-freeradius >/dev/null 2>&1; then
+    prof_str="$(append_profile_if_missing "${prof_str}" "radius")"
     pull_targets+=("freeradius")
     update_targets+=("freeradius")
   fi
@@ -226,7 +247,7 @@ execute_update() {
 
   local update_ok=0
   if [[ "${pull_ok}" -eq 1 ]]; then
-    write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Me-restart container sentraacs-app..." "${started_at}" ""
+    write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Me-restart container (${update_targets[*]})..." "${started_at}" ""
     # shellcheck disable=SC2086
     if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps "${update_targets[@]}" >>"${LOG_FILE}" 2>&1; then
       update_ok=1
@@ -273,16 +294,23 @@ while true; do
   chmod 664 "${HEARTBEAT_FILE}.tmp" 2>/dev/null || true
   mv -f "${HEARTBEAT_FILE}.tmp" "${HEARTBEAT_FILE}"
 
-  if [[ -f "${TRIGGER_FILE}" ]]; then
-    mv -f "${TRIGGER_FILE}" "${ACTIVE_FILE}"
-    execute_update || true
-    if [[ -n "${INIT_SCRIPT_HASH}" && -f "${SCRIPT_PATH}" ]]; then
-      cur_hash="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | awk '{print $1}' || true)"
-      if [[ -n "${cur_hash}" && "${cur_hash}" != "${INIT_SCRIPT_HASH}" ]]; then
-        echo "[sentraacs-updater] Script updated on disk, reloading daemon..."
-        exec /usr/bin/env bash "${SCRIPT_PATH}"
+  if [[ -f "${TRIGGER_FILE}" || -f "${ACTIVE_FILE}" ]]; then
+    if [[ -f "${TRIGGER_FILE}" && ! -f "${ACTIVE_FILE}" ]]; then
+      mv -f "${TRIGGER_FILE}" "${ACTIVE_FILE}"
+      : > "${LOG_FILE}"
+    fi
+    if [[ "${SENTRAACS_UPDATER_RELOADED:-0}" != "1" ]]; then
+      sync_deploy_files
+      if [[ -n "${INIT_SCRIPT_HASH}" && -f "${SCRIPT_PATH}" ]]; then
+        cur_hash="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | awk '{print $1}' || true)"
+        if [[ -n "${cur_hash}" && "${cur_hash}" != "${INIT_SCRIPT_HASH}" ]]; then
+          echo "[sentraacs-updater] Script updated on disk, reloading daemon before pull..."
+          SENTRAACS_UPDATER_RELOADED=1 exec /usr/bin/env bash "${SCRIPT_PATH}"
+        fi
       fi
     fi
+    execute_update || true
+    SENTRAACS_UPDATER_RELOADED=0
   fi
 
   sleep 5
