@@ -728,6 +728,11 @@ if [[ ",${DEPLOY_PROFILE}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose
   COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
 fi
 
+if [[ -f "${ROOT_DIR}/auto-tune.sh" ]]; then
+  chmod +x "${ROOT_DIR}/auto-tune.sh"
+  bash "${ROOT_DIR}/auto-tune.sh" --env-file "${ENV_FILE}" || true
+fi
+
 mkdir -p "${ROOT_DIR}/caddy-sites" "${ROOT_DIR}/updater"
 cd "${ROOT_DIR}"
 run_with_spinner "Menarik pre-built image SentraACS..." \

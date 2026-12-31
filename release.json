@@ -1,12 +1,12 @@
 {
-  "latest_version": "1.3.10",
-  "released_at": "2026-12-29T08:56:00Z",
+  "latest_version": "1.3.11",
+  "released_at": "2026-12-31T02:45:00Z",
   "image_tag": "ghcr.io/sentraacs/app:latest",
   "rustacs_engine": "headless",
   "changelog": [
-    "Perbaikan Bot WhatsApp NOC & AI Agent (laporan otomatis hasil /unlock & /gantiwifi, perintah /cek & cari nomor HP, serta jalur balas WA independen)",
-    "Perbaikan ACS Engine RustACS (auto-sync ConnectionRequest & PeriodicInformInterval 5 menit saat Inform)",
-    "Perbaikan keamanan OTP portal pelanggan, backup off-site, dan stabilitas sistem"
+    "Perbaikan bug tunnel VPN (SSTP/L2TP, OpenVPN, WireGuard): mount volume, device /dev/ppp & /dev/net/tun, sysctl, dan IP statis network VPN saat diaktifkan dari Web Dashboard serta port UFW L2TP 1701/udp",
+    "Perbaikan bug PostgreSQL saat instalasi ulang: sinkronisasi otomatis password role database dengan .env tanpa menghapus volume data lama",
+    "Perbaikan Docker & Auto-Tune VPS: sinkronisasi auto-tune.sh dan variabel memori/koneksi pada docker-compose publik, perbaikan path perintah auto-tune di Dashboard, serta pembersihan log peringatan rp_filter pada entrypoint"
   ],
   "release_notes_url": "https://github.com/sentraacs/sentracore/releases"
 }

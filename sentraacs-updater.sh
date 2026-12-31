@@ -9,6 +9,7 @@ SCRIPT_PATH="${ROOT_DIR}/sentraacs-updater.sh"
 INIT_SCRIPT_HASH="$(sha256sum "${SCRIPT_PATH}" 2>/dev/null | awk '{print $1}' || true)"
 COMPOSE_FILE="${ROOT_DIR}/docker-compose.yml"
 ENV_FILE="${ROOT_DIR}/.env"
+AUTO_TUNE_SCRIPT="${ROOT_DIR}/auto-tune.sh"
 UPDATER_DIR="${ROOT_DIR}/updater"
 TRIGGER_FILE="${UPDATER_DIR}/trigger.json"
 ACTIVE_FILE="${UPDATER_DIR}/active.json"
@@ -289,6 +290,10 @@ execute_update() {
 }
 
 echo "[sentraacs-updater] Watching ${UPDATER_DIR}"
+if [[ -f "${AUTO_TUNE_SCRIPT}" ]]; then
+  echo "[sentraacs-updater] Checking hardware profile on startup..."
+  bash "${AUTO_TUNE_SCRIPT}" --env-file "${ENV_FILE}" --if-changed --apply || true
+fi
 while true; do
   date +%s > "${HEARTBEAT_FILE}.tmp"
   chmod 664 "${HEARTBEAT_FILE}.tmp" 2>/dev/null || true

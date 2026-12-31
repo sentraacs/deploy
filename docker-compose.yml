@@ -36,7 +36,28 @@ services:
     image: postgres:16-alpine
     container_name: sentraacs-postgres
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: ${PG_MEM_LIMIT:-512m}
+    shm_size: ${PG_SHM_SIZE:-128m}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=${PG_SHARED_BUFFERS:-128MB}"
+      - "-c"
+      - "effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-384MB}"
+      - "-c"
+      - "work_mem=${PG_WORK_MEM:-4MB}"
+      - "-c"
+      - "maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-64MB}"
+      - "-c"
+      - "max_connections=${PG_MAX_CONNECTIONS:-100}"
+      - "-c"
+      - "wal_buffers=${PG_WAL_BUFFERS:-4MB}"
+      - "-c"
+      - "checkpoint_completion_target=0.9"
+      - "-c"
+      - "random_page_cost=${PG_RANDOM_PAGE_COST:-1.1}"
+      - "-c"
+      - "effective_io_concurrency=${PG_EFFECTIVE_IO_CONCURRENCY:-200}"
     logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sentraacs}
@@ -66,7 +87,7 @@ services:
     image: ghcr.io/sentraacs/rustacs:${RUSTACS_VERSION:-latest}
     container_name: rustacs
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: ${RUSTACS_MEM_LIMIT:-256m}
     cap_add:
       - NET_ADMIN
     logging: *default-logging
@@ -74,6 +95,8 @@ services:
       CWMP_PORT: 7547
       NBI_PORT: 7557
       DB_PATH: /data/rustacs.db
+      RUSTACS_CACHE_KB: ${RUSTACS_CACHE_KB:-4000}
+      DEFAULT_INFORM_INTERVAL: ${RUSTACS_DEFAULT_INFORM_INTERVAL:-300}
       CWMP_USERNAME: ${SENTRA_CWMP_USERNAME:-}
       CWMP_PASSWORD: ${SENTRA_CWMP_PASSWORD:-}
       CR_USERNAME: ${SENTRA_CR_USERNAME:-}
@@ -108,7 +131,7 @@ services:
     image: ghcr.io/sentraacs/freeradius:3.2
     container_name: sentraacs-freeradius
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: ${RADIUS_MEM_LIMIT:-256m}
     cap_add:
       - NET_ADMIN
     logging: *default-logging
@@ -119,6 +142,7 @@ services:
       RADIUS_DB_USER: ${RADIUS_DB_USER:-freeradius}
       RADIUS_DB_PASSWORD: ${RADIUS_DB_PASSWORD:-sentraacs_rad_pass}
       RADIUS_DEFAULT_SECRET: ${RADIUS_DEFAULT_SECRET:-sentraacs_radius_secret}
+      RADIUS_MAX_SERVERS: ${RADIUS_MAX_SERVERS:-32}
       TZ: ${TZ:-Asia/Jakarta}
     ports:
       - "${RADIUS_BIND_IP:-127.0.0.1}:1812:1812/udp"
@@ -139,12 +163,13 @@ services:
     image: ${WAHA_IMAGE:-devlikeapro/waha:noweb}
     container_name: sentraacs-waha
     restart: unless-stopped
-    mem_limit: 384m
+    mem_limit: ${WAHA_MEM_LIMIT:-384m}
     logging: *default-logging
     environment:
       WHATSAPP_DEFAULT_ENGINE: ${WAHA_ENGINE:-NOWEB}
       WHATSAPP_API_KEY: ${WAHA_API_KEY:-sentraacs_waha_internal_key}
       WHATSAPP_START_SESSION: ${WAHA_SESSION:-default}
+      NODE_OPTIONS: "--max-old-space-size=${WAHA_NODE_HEAP_MB:-384}"
       WAHA_PRINT_QR: "false"
       WHATSAPP_SWAGGER_ENABLED: "false"
       WAHA_DASHBOARD_ENABLED: "false"
@@ -192,7 +217,7 @@ services:
     image: ghcr.io/sentraacs/app:${SENTRAACS_VERSION:-latest}
     container_name: sentraacs-app
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: ${APP_MEM_LIMIT:-512m}
     cap_add:
       - NET_ADMIN
     logging: *default-logging
@@ -200,6 +225,11 @@ services:
       APP_NAME: ${APP_NAME:-SentraACS}
       APP_ENV: ${APP_ENV:-production}
       APP_PORT: ${APP_PORT:-8080}
+      GOMEMLIMIT: ${APP_GOMEMLIMIT:-400MiB}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-25}
+      TUNING_PROFILE: ${TUNING_PROFILE:-default}
+      AUTO_TUNE: ${AUTO_TUNE:-true}
+      AUTO_TUNE_HW: ${AUTO_TUNE_HW:-}
       APP_DOMAIN: ${APP_DOMAIN:-}
       NBI_DOMAIN: ${NBI_DOMAIN:-}
       REMOTE_PROXY_DOMAIN: ${REMOTE_PROXY_DOMAIN:-}
