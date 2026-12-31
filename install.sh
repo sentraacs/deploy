@@ -163,6 +163,98 @@ set_env_val() {
   ' "${ENV_FILE}" > "${tmp_env}" && mv -f "${tmp_env}" "${ENV_FILE}"
 }
 
+get_env_val() {
+  local key="$1"
+  local default_val="${2:-}"
+  local raw=""
+  if [[ -f "${ENV_FILE}" ]]; then
+    raw="$(awk -v k="${key}" '
+      index($0, k "=") == 1 {
+        val = substr($0, length(k) + 2)
+      }
+      END { print val }
+    ' "${ENV_FILE}" | tr -d '\r')"
+  fi
+  if [[ "${raw}" == \"*\" && "${raw}" == *\" ]]; then
+    raw="${raw#\"}"
+    raw="${raw%\"}"
+  elif [[ "${raw}" == \'*\' && "${raw}" == *\' ]]; then
+    raw="${raw#\'}"
+    raw="${raw%\'}"
+  fi
+  if [[ -n "${raw}" ]]; then
+    printf '%s' "${raw}"
+  else
+    printf '%s' "${default_val}"
+  fi
+}
+
+# Reconcile Postgres role passwords with .env so re-installs reusing an existing pg_data volume do not fail with SQLSTATE 28P01.
+reconcile_postgres_passwords() {
+  local pg_user pg_db pg_pass rad_user rad_pass
+  pg_user="$(get_env_val "POSTGRES_USER" "sentraacs")"
+  pg_db="$(get_env_val "POSTGRES_DB" "sentraacs")"
+  pg_pass="$(get_env_val "POSTGRES_PASSWORD" "")"
+  rad_user="$(get_env_val "RADIUS_DB_USER" "freeradius")"
+  rad_pass="$(get_env_val "RADIUS_DB_PASSWORD" "")"
+
+  if [[ -z "${pg_pass}" && -z "${rad_pass}" ]]; then
+    return 0
+  fi
+
+  # Wait on 127.0.0.1 TCP so first-boot initdb (Unix-socket-only temporary server) has finished.
+  local ready=0
+  for _ in $(seq 1 30); do
+    if docker exec sentraacs-postgres pg_isready -h 127.0.0.1 -U "${pg_user}" -d "${pg_db}" >/dev/null 2>&1 \
+      || docker exec sentraacs-postgres pg_isready -h 127.0.0.1 >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+
+  if [[ ${ready} -ne 1 ]]; then
+    echo "[WARN] PostgreSQL belum siap dalam 60 detik; melewati sinkronisasi password otomatis."
+    return 0
+  fi
+
+  local sql_user="${pg_user}"
+  if ! docker exec sentraacs-postgres psql -U "${sql_user}" -d postgres -tAc "SELECT 1" >/dev/null 2>&1; then
+    if docker exec sentraacs-postgres psql -U postgres -d postgres -tAc "SELECT 1" >/dev/null 2>&1; then
+      sql_user="postgres"
+    else
+      echo "[WARN] Tidak dapat mengakses socket lokal PostgreSQL untuk sinkronisasi password."
+      return 0
+    fi
+  fi
+
+  if docker exec -i sentraacs-postgres psql -v ON_ERROR_STOP=1 -q \
+    -U "${sql_user}" -d postgres \
+    -v pg_user="${pg_user}" \
+    -v pg_pass="${pg_pass}" \
+    -v rad_user="${rad_user}" \
+    -v rad_pass="${rad_pass}" >/dev/null <<'EOSQL'
+SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L;', rolname, :'pg_pass')
+FROM pg_roles
+WHERE rolname = :'pg_user' AND :'pg_pass' <> ''
+\gexec
+SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L;', rolname, :'rad_pass')
+FROM pg_roles
+WHERE rolname = :'rad_user' AND :'rad_pass' <> ''
+\gexec
+EOSQL
+  then
+    echo "[OK] Kredensial database PostgreSQL disinkronkan dengan .env."
+  else
+    echo "[WARN] Gagal menyinkronkan password PostgreSQL secara otomatis."
+  fi
+}
+
+start_and_reconcile_postgres() {
+  docker compose "${COMPOSE_FILES[@]}" --env-file "${ENV_FILE}" up -d postgres
+  reconcile_postgres_passwords
+}
+
 derive_root_domain() {
   local raw="${1:-}"
   raw="${raw#https://}"
@@ -584,6 +676,7 @@ if command -v ufw >/dev/null 2>&1; then
       ufw allow 443/udp >/dev/null 2>&1 || true
       ufw allow 8758/tcp >/dev/null 2>&1 || true
       ufw allow 8443/tcp >/dev/null 2>&1 || true
+      ufw allow 1701/udp >/dev/null 2>&1 || true
       ufw allow 51820/udp >/dev/null 2>&1 || true
       ufw allow 1194/tcp >/dev/null 2>&1 || true
     }
@@ -639,6 +732,8 @@ mkdir -p "${ROOT_DIR}/caddy-sites" "${ROOT_DIR}/updater"
 cd "${ROOT_DIR}"
 run_with_spinner "Menarik pre-built image SentraACS..." \
   docker compose "${COMPOSE_FILES[@]}" --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" pull --ignore-buildable
+run_with_spinner "Menyiapkan database PostgreSQL & menyinkronkan kredensial..." \
+  start_and_reconcile_postgres
 if ! run_with_spinner "Menjalankan container SentraACS..." \
   docker compose "${COMPOSE_FILES[@]}" --env-file "${ENV_FILE}" "${PROFILE_ARGS[@]}" up -d --build; then
   echo ""
