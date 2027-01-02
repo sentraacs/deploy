@@ -79,7 +79,120 @@ compose_file_args() {
   if [[ ",${deploy_mode}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose.lan-cwmp.yml" ]]; then
     args+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
   fi
+  if [[ -f "${ROOT_DIR}/docker-compose.override.yml" ]]; then
+    args+=(-f "${ROOT_DIR}/docker-compose.override.yml")
+  fi
   echo "${args[*]}"
+}
+
+collect_existing_stack_profiles() {
+  local prof_str_val="$1"
+  local deploy_mode
+  deploy_mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+  if docker inspect sentraacs-freeradius >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "radius")"
+  fi
+  if docker inspect rustacs >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "tr069")"
+  fi
+  if docker inspect sentraacs-waha >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "waha")"
+  fi
+  if docker inspect sentraacs-accel-ppp >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "vpn-accel")"
+  fi
+  if docker inspect sentraacs-openvpn >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "vpn-openvpn")"
+  fi
+  if docker inspect sentraacs-wireguard >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "vpn-wireguard")"
+  fi
+  if docker inspect sentraacs-cloudflared >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "local-cloudflare")"
+  fi
+  if docker inspect sentraacs-relay-wg >/dev/null 2>&1; then
+    prof_str_val="$(append_profile_if_missing "${prof_str_val}" "local-relay")"
+  fi
+  if docker inspect sentraacs-caddy >/dev/null 2>&1; then
+    if [[ ",${deploy_mode}," == *",local-lan,"* ]]; then
+      prof_str_val="$(append_profile_if_missing "${prof_str_val}" "local-lan")"
+    else
+      prof_str_val="$(append_profile_if_missing "${prof_str_val}" "public-vps")"
+    fi
+  fi
+  echo "${prof_str_val}"
+}
+
+migrate_legacy_docker_networks_if_needed() {
+  local file_str="$1"
+  local prof_str="$2"
+  local project=""
+  project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' sentraacs-app 2>/dev/null || true)"
+  if [[ -z "${project}" ]]; then
+    project="$(basename "${ROOT_DIR}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  fi
+
+  local specs=(
+    "sentra_edge:172.29.21.0/24"
+    "sentra_internal:172.29.22.0/24"
+    "sentra_acs_access:172.29.20.0/24"
+  )
+  local mismatched=()
+  local spec suffix want_sub net_name cur_sub
+  for spec in "${specs[@]}"; do
+    suffix="${spec%%:*}"
+    want_sub="${spec#*:}"
+    net_name="${project}_${suffix}"
+    if ! docker network inspect "${net_name}" >/dev/null 2>&1; then
+      continue
+    fi
+    cur_sub="$(docker network inspect "${net_name}" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null | tr -d '[:space:]')"
+    if [[ -n "${cur_sub}" && "${cur_sub}" != "${want_sub}" ]]; then
+      mismatched+=("${net_name}")
+      echo "[Updater] Deteksi subnet network lama ${net_name}: ${cur_sub} -> target ${want_sub}" >>"${LOG_FILE}"
+    fi
+  done
+
+  if [[ "${#mismatched[@]}" -eq 0 ]]; then
+    return 0
+  fi
+
+  local mig_prof
+  mig_prof="$(collect_existing_stack_profiles "${prof_str}")"
+  local ext_links=()
+  local cname
+  for net_name in "${mismatched[@]}"; do
+    while IFS= read -r cname; do
+      [[ -z "${cname}" ]] && continue
+      if [[ ! "${cname}" =~ ^(sentraacs-|rustacs$) ]]; then
+        ext_links+=("${net_name}|${cname}")
+        echo "[Updater] Melepas sementara container eksternal ${cname} dari ${net_name}..." >>"${LOG_FILE}"
+        docker network disconnect "${net_name}" "${cname}" >>"${LOG_FILE}" 2>&1 || true
+      fi
+    done < <(docker network inspect "${net_name}" --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null || true)
+  done
+
+  echo "[Updater] Memigrasikan subnet network Docker SentraACS tanpa menghapus volume..." >>"${LOG_FILE}"
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${mig_prof} stop >>"${LOG_FILE}" 2>&1 || return 1
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${mig_prof} rm -f >>"${LOG_FILE}" 2>&1 || return 1
+
+  for net_name in "${mismatched[@]}"; do
+    docker network rm "${net_name}" >>"${LOG_FILE}" 2>&1 || return 1
+  done
+
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${mig_prof} up -d >>"${LOG_FILE}" 2>&1 || return 1
+
+  local entry
+  for entry in "${ext_links[@]:-}"; do
+    [[ -z "${entry}" ]] && continue
+    net_name="${entry%%|*}"
+    cname="${entry#*|}"
+    docker network connect "${net_name}" "${cname}" >>"${LOG_FILE}" 2>&1 || true
+  done
+  return 0
 }
 
 json_escape() {
@@ -231,6 +344,16 @@ execute_update() {
     pull_targets+=("freeradius")
     update_targets+=("freeradius")
   fi
+  if [[ " ${prof_str} " == *"--profile vpn-accel "* ]] || docker inspect sentraacs-accel-ppp >/dev/null 2>&1; then
+    prof_str="$(append_profile_if_missing "${prof_str}" "vpn-accel")"
+    pull_targets+=("accel-ppp")
+    update_targets+=("accel-ppp")
+  fi
+  if [[ " ${prof_str} " == *"--profile vpn-openvpn "* ]] || docker inspect sentraacs-openvpn >/dev/null 2>&1; then
+    prof_str="$(append_profile_if_missing "${prof_str}" "vpn-openvpn")"
+    pull_targets+=("openvpn")
+    update_targets+=("openvpn")
+  fi
 
   local file_str pull_ok=0
   file_str="$(compose_file_args)"
@@ -248,10 +371,12 @@ execute_update() {
 
   local update_ok=0
   if [[ "${pull_ok}" -eq 1 ]]; then
-    write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Me-restart container (${update_targets[*]})..." "${started_at}" ""
-    # shellcheck disable=SC2086
-    if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps "${update_targets[@]}" >>"${LOG_FILE}" 2>&1; then
-      update_ok=1
+    write_status "restarting" "${tid}" "${from_ver}" "${target_ver}" "${source}" "Memeriksa migrasi subnet & me-restart container (${update_targets[*]})..." "${started_at}" ""
+    if migrate_legacy_docker_networks_if_needed "${file_str}" "${prof_str}"; then
+      # shellcheck disable=SC2086
+      if docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} up -d --no-deps "${update_targets[@]}" >>"${LOG_FILE}" 2>&1; then
+        update_ok=1
+      fi
     fi
   fi
 

@@ -7,9 +7,15 @@ x-logging: &default-logging
 networks:
   sentra_edge:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.29.21.0/24
   sentra_internal:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.29.22.0/24
   sentra_acs_access:
     driver: bridge
     ipam:

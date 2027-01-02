@@ -285,7 +285,7 @@ derive_root_domain() {
   fi
   if [[ ${n} -gt ${min_root} ]]; then
     case "${parts[0]}" in
-      erp|billing|panel|app|acs|admin|dashboard|portal|noc)
+      erp|billing|panel|app|acs|admin|dashboard|portal|noc|bss|isp|manage|crm|my|srv)
         echo "${parts[*]:1}"
         return
         ;;
@@ -558,8 +558,8 @@ case "${MODE_CHOICE}" in
     ROOT_DOM="$(derive_root_domain "${DOMAIN_VAL}")"
     if [[ -n "${ROOT_DOM}" ]]; then
       set_env_val "NBI_DOMAIN" "nbi.${ROOT_DOM}"
-      set_env_val "REMOTE_PROXY_DOMAIN" "remote.${ROOT_DOM}"
-      echo -e "  ${GREEN}[OK]${NC} Subdomain NBI (nbi.${ROOT_DOM}) & Remote ONT (*.remote.${ROOT_DOM}) disiapkan untuk aktivasi di Web UI."
+      set_env_val "REMOTE_PROXY_DOMAIN" "${ROOT_DOM}"
+      echo -e "  ${GREEN}[OK]${NC} Subdomain NBI (nbi.${ROOT_DOM}) & Remote ONT (*.${ROOT_DOM}) disiapkan untuk 1 Wildcard DNS di Web UI."
     fi
     if [[ -n "${PUB_IP}" ]]; then
       LAN_IP="${PUB_IP}"
@@ -723,10 +723,75 @@ for p in "${P_LIST[@]}"; do
   [[ -n "${p}" ]] && PROFILE_ARGS+=(--profile "${p}")
 done
 
+configure_docker_address_pools() {
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  local daemon_json="/etc/docker/daemon.json"
+  local changed="0"
+  mkdir -p /etc/docker
+
+  if command -v python3 >/dev/null 2>&1; then
+    changed="$(python3 - "${daemon_json}" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+data = {}
+if os.path.exists(p):
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+        else:
+            print("0")
+            sys.exit(0)
+    except Exception:
+        print("0")
+        sys.exit(0)
+if "default-address-pools" in data:
+    print("0")
+    sys.exit(0)
+data["default-address-pools"] = [{"base": "172.29.24.0/21", "size": 24}]
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, p)
+print("1")
+PY
+)" || changed="0"
+  elif [[ ! -f "${daemon_json}" ]]; then
+    cat > "${daemon_json}" <<'JSON'
+{
+  "default-address-pools": [
+    {
+      "base": "172.29.24.0/21",
+      "size": 24
+    }
+  ]
+}
+JSON
+    changed="1"
+  fi
+
+  if [[ "${changed}" == "1" ]]; then
+    echo -e "  ${GREEN}[OK]${NC} Docker default-address-pools disetel ke 172.29.24.0/21 (size /24)."
+    local running_count
+    running_count="$(docker ps -q 2>/dev/null | wc -l | tr -d '[:space:]')"
+    if [[ "${running_count:-0}" == "0" ]] && command -v systemctl >/dev/null 2>&1; then
+      systemctl restart docker >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 COMPOSE_FILES=(-f "${ROOT_DIR}/docker-compose.yml")
 if [[ ",${DEPLOY_PROFILE}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose.lan-cwmp.yml" ]]; then
   COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
 fi
+if [[ -f "${ROOT_DIR}/docker-compose.override.yml" ]]; then
+  COMPOSE_FILES+=(-f "${ROOT_DIR}/docker-compose.override.yml")
+fi
+
+configure_docker_address_pools
 
 if [[ -f "${ROOT_DIR}/auto-tune.sh" ]]; then
   chmod +x "${ROOT_DIR}/auto-tune.sh"
@@ -797,7 +862,7 @@ elif [[ "${DEPLOY_PROFILE}" == "public-vps" && -n "${DOMAIN_VAL:-}" && "${DOMAIN
   echo -e "     ${DIM}*(Jika memakai Cloudflare Proxy / awan oranye, wajib set SSL/TLS ke Full (Strict) agar tidak redirect loop)*${NC}"
 else
   echo -e "  1. Dashboard Admin / Kasir : ${CYAN}http://${LAN_IP}${NC}"
-  if [[ ",${DEPLOY_PROFILE}," == *",tr069,"* ]]; then
+  if [[ ",${EXTRA_PROFILES}," == *",tr069,"* ]]; then
     echo -e "     RustACS CWMP (ONT LAN)    : ${WHITE}http://${LAN_IP}:7547${NC}"
     echo -e "     Remote Web UI ONT (LAN)   : ${WHITE}Port 18900-18909/tcp${NC} ${DIM}(otomatis via tombol Remote di Web)${NC}"
   fi
@@ -807,7 +872,7 @@ echo -e "     Password                : ${YELLOW}${IN_ADMIN_PASS}${NC}"
 echo -e "     ${DIM}Simpan kredensial ini. Jika lupa, reset password via: sudo sentra -> menu (5)${NC}"
 echo ""
 echo -e "  2. Config NBI, Remote ONT & MikroTik : kelola langsung dari menu Web Dashboard"
-echo -e "     ${DIM}(Pengaturan -> Server GenieACS untuk aktifkan Gateway NBI & Wildcard Remote ONT)${NC}"
+echo -e "     ${DIM}(Pengaturan Sistem -> Server & Backup -> ACS Engine untuk aktifkan NBI & 1 Wildcard * Remote ONT)${NC}"
 echo -e "     ${DIM}(VPN Server & toggle WAHA/TR-069 dapat diatur lewat 'sudo sentra' -> menu 8)${NC}"
 if [[ "${DEPLOY_PROFILE}" == "public-vps" ]]; then
   echo -e "  ${YELLOW}   *Catatan Cloud Firewall : pastikan port 80,443/tcp, 1812,1813,3799/udp (opsional 8758/tcp untuk NBI Gateway HTTPS) dibuka di Security Group (AWS/GCP/Tencent/Alibaba).${NC}"

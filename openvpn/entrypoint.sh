@@ -141,6 +141,51 @@ normalize_tunnel_cidr() {
     esac
 }
 
+WARNED_CONFLICTS=" "
+
+cidr_overlaps_local_eth() {
+    local target_cidr="$1"
+    ip -4 route show proto kernel scope link 2>/dev/null | awk -v target="${target_cidr}" '
+        function ip2int(ip,   o) {
+            if (split(ip, o, ".") != 4) return -1
+            return ((o[1] * 256 + o[2]) * 256 + o[3]) * 256 + o[4]
+        }
+        function pow2(n,   r, i) {
+            r = 1
+            for (i = 0; i < n; i++) r *= 2
+            return r
+        }
+        function bounds(c, b,   p, plen, sz, n, base) {
+            split(c, p, "/")
+            n = ip2int(p[1])
+            if (n < 0) return 0
+            plen = (p[2] == "" ? 32 : p[2] + 0)
+            if (plen < 0 || plen > 32) return 0
+            sz = pow2(32 - plen)
+            base = int(n / sz) * sz
+            b[1] = base
+            b[2] = base + sz - 1
+            return 1
+        }
+        BEGIN {
+            if (!bounds(target, tb)) exit 2
+            hit = 0
+        }
+        {
+            is_eth = 0
+            for (i = 1; i <= NF; i++) {
+                if ($i == "dev" && $(i+1) ~ /^eth/) { is_eth = 1; break }
+            }
+            if (!is_eth) next
+            if (bounds($1, lb) && tb[1] <= lb[2] && lb[1] <= tb[2]) {
+                hit = 1
+                exit 0
+            }
+        }
+        END { exit (hit ? 0 : 1) }
+    '
+}
+
 sync_ovpn_runtime() {
     set +e
     local desired=" "
@@ -156,6 +201,13 @@ sync_ovpn_runtime() {
                 continue
             fi
             if [[ ! "${cidr}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([89]|[12][0-9]|3[0-2])$ ]]; then
+                continue
+            fi
+            if cidr_overlaps_local_eth "${cidr}"; then
+                if [[ "${WARNED_CONFLICTS}" != *" ${cidr} "* ]]; then
+                    echo "[WARN] Skipping routed subnet ${cidr}: overlaps local container eth* subnet" >&2
+                    WARNED_CONFLICTS="${WARNED_CONFLICTS}${cidr} "
+                fi
                 continue
             fi
             local dev=""

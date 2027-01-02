@@ -1,100 +1,104 @@
 # Panduan Instalasi & Deploy SentraACS (`sentraacs/deploy`)
 
-Repo ini berisi script installer, konfigurasi Docker Compose, dan panduan untuk memasang Billing SentraACS di server Linux. Semua layanan berjalan memakai pre-built image dari `ghcr.io/sentraacs/*`, jadi tidak perlu mengompilasi source code di server.
+Repo ini berisi script installer, konfigurasi Docker Compose, manifest rilis (`v1.3.13`), dan dokumentasi pemasangan SentraACS di server Linux. Seluruh layanan memakai pre-built image dari `ghcr.io/sentraacs/*`, jadi Anda tidak perlu mengompilasi source code di server.
+
+Untuk panduan lengkap dari server kosong hingga siap operasional (Cloudflare DNS, VPN MikroTik, RustACS, Remote Web UI ONT, Payment Gateway, Captive Portal, dan WhatsApp), buka [Panduan Instalasi & Konfigurasi Lengkap](docs/PANDUAN_INSTALASI.md).
 
 ---
 
 ## Persiapan Sebelum Mulai
 
-Sebelum menjalankan installer, pastikan server atau perangkat lokal Anda sudah siap:
+Siapkan beberapa hal ini sebelum menjalankan installer:
 
-- Sistem operasi Linux berbasis Debian/Ubuntu yang masih aktif (disarankan Ubuntu 22.04/24.04 LTS atau Debian 12) dengan akses `root` atau `sudo`.
-- Koneksi internet yang stabil untuk menarik image Docker dari GitHub Container Registry.
-- Spesifikasi hardware sesuai kebutuhan :
-  - **STB Armbian / Mini PC RAM 1 GB**: cukup untuk **Mode Ringan** (Billing, Voucher Hotspot, Pelanggan, FreeRADIUS lokal, dan Laporan Keuangan). Saat instalasi, system akan otomatis melakukan pembuatan Swap Memory 2 GB supaya sistem tidak hang kehabisan memory.
-  - **VPS / Server RAM minimal 2 GB (disarankan 4 GB)**: cocok untuk **Mode Full** termasuk GenieACS TR-069 (MongoDB), WhatsApp Gateway (WAHA), serta multi server VPN (WireGuard, OpenVPN, atau Accel-PPP SSTP/L2TP).
-- Jika memakai mode VPS dengan HTTPS, arahkan DNS A record domain Anda (misalnya `billing.isp-anda.id`) ke IP publik server lebih dulu agar sertifikat SSL Let's Encrypt bisa terbit otomatis saat container pertama kali aktif.
-- Jika dipasang di jaringan LAN lokal, berikan IP statis (atau DHCP Static Lease di MikroTik) pada perangkat server supaya alamat RADIUS tidak berubah-ubah.
+- **Sistem operasi Linux** dengan akses `root` atau `sudo` (disarankan Ubuntu 22.04/24.04 LTS atau Debian 12).
+- **Koneksi internet keluar** yang stabil untuk mengunduh image Docker dan pembaruan rilis.
+- **Spesifikasi hardware sesuai modul yang diaktifkan**:
+  - **STB Armbian / Mini PC RAM 1 GB (Mode Ringan)**: menjalankan Billing, Voucher Hotspot, Pelanggan, FreeRADIUS lokal, dan Laporan Keuangan. Installer menawarkan pembuatan `/swapfile` 2 GB otomatis agar sistem tidak kehabisan memori.
+  - **VPS / Server RAM minimal 2 GB, disarankan 4 GB (Mode Full)**: menjalankan seluruh modul Mode Ringan ditambah **RustACS TR-069** (berbasis SQLite, ringan tanpa basis data tambahan yang berat), WhatsApp Gateway (WAHA), serta server VPN pilihan (WireGuard, OpenVPN, atau Accel-PPP SSTP/L2TP).
+- **DNS Cloudflare (untuk mode VPS HTTPS)**:
+  - Buat **A record** untuk alamat panel (contoh: `billing.isp-anda.id`) yang mengarah ke IP publik VPS.
+  - Buat **1 Wildcard A record `*`** berstatus **DNS Only (Awan Abu)** ke IP publik VPS yang sama. Satu record ini menangani subdomain NBI (`nbi.isp-anda.id`) dan Remote Web UI ONT (`r-<token>.isp-anda.id`) sekaligus.
+- **IP statis lokal (untuk mode LAN)**: atur IP statis atau DHCP Static Lease di MikroTik agar alamat server RADIUS tidak berubah.
 
-### Gambaran Arsitektur & Port
+### Arsitektur Jaringan & Isolasi Port
 
-Secara bawaan, database dan API inti SentraACS hanya berkomunikasi di dalam jaringan internal Docker dan tidak pernah dibuka langsung ke internet. Hanya port layanan yang memang perlu diakses dari luar saja yang di-bind ke host.
+Database PostgreSQL, API inti, engine RustACS NBI, dan WAHA berjalan di jaringan internal Docker dan tidak pernah dibuka ke internet publik. Hanya port akses web, RADIUS, dan VPN yang dipilih saja yang di-bind ke host.
 
 ![Arsitektur Jaringan dan Isolasi Port SentraACS](docs/images/01-arsitektur-port.png)
 
+| Layanan / Protokol | Port | Akses | Keterangan |
+| --- | --- | --- | --- |
+| Caddy Web & SSL | `80/tcp`, `443/tcp`, `443/udp` | Publik (VPS) / LAN | Dashboard, portal pelanggan, captive portal QRIS |
+| NBI Gateway HTTPS | `8758/tcp` | Publik (opsional) | Akses API NBI RustACS via HTTPS (`nbi.<domain>`) |
+| FreeRADIUS | `1812/udp`, `1813/udp`, `3799/udp` | Router NAS / VPN | Auth PPPoE/Hotspot, Accounting, dan CoA Disconnect |
+| Accel-PPP (VPN) | `8443/tcp`, `1701/udp` | Opsional (Profile) | SSTP dan L2TP untuk RouterOS v6/v7 |
+| OpenVPN (VPN) | `1194/tcp` | Opsional (Profile) | OpenVPN auto-init untuk RouterOS v6/v7 |
+| WireGuard (VPN) | `51820/udp` | Opsional (Profile) | WireGuard untuk RouterOS v7 |
+| CWMP & Remote LAN | `7547/tcp`, `18900-18909/tcp` | Khusus mode lokal LAN | Inform ONT dan proxy Remote Web UI di jaringan lokal |
+| PostgreSQL 16 | `5432` | Internal Docker | Schema `public` dan `radius` (tertutup dari luar) |
+| RustACS NBI / App / WAHA | `7557`, `8080`, `3000` | Internal Docker | Komunikasi antar container (tertutup dari luar) |
+
 ---
 
-## Instalasi Langkah demi Langkah
+## Instalasi 1 Baris (5 Langkah)
 
-Masuk ke terminal server lewat SSH, lalu jalankan satu baris perintah ini:
+Masuk ke server melalui SSH, lalu jalankan perintah ini:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sentraacs/deploy/main/install.sh | sudo bash
 ```
 
-Installer akan otomatis menyalin berkas konfigurasi ke `/opt/sentraacs` dan memandu Anda melewati lima tahap.
+Installer menyalin seluruh konfigurasi ke `/opt/sentraacs`, menjalankan penyesuaian memori otomatis (`auto-tune.sh`), memasang `snmpd`, memuat modul kernel `ppp_generic` dan `ppp_async` untuk VPN, serta memandu Anda melewati lima tahap.
 
-### Langkah 1/5: Pemeriksaan Sistem, Arsitektur & Lingkungan Jaringan
+### Langkah 1/5: Pemeriksaan Sistem & Deteksi Hardware
 
-Script akan otomatis mendeteksi:
-- Versi OS, arsitektur prosesor (`ARM`/Armbian atau `x86_64`), jumlah core CPU, kapasitas RAM, dan ruang disk kosong.
-- Kondisi jaringan host: **VPS IP Dedicated**, **VPS under NAT**, atau **Perangkat Lokal (LAN)**, lalu memberi rekomendasi mode akses terbaik (Domain + Cloudflare DNS untuk VPS Dedicated, atau Cloudflare Tunnel untuk VPS under NAT dan Perangkat Lokal).
-- Keberadaan Docker + Compose v2 serta port `80/tcp`, `1812/udp`, `1813/udp`, dan `8080/tcp`.
-
-Jika Docker belum terpasang, installer akan merekomendasikan pemasangan otomatis. Bila RAM terdeteksi di bawah 2 GB, installer akan otomatis menyarankan Mode Ringan/Lite dan menanyakan apakah ingin dibuatkan `/swapfile` 2 GB.
+Script memeriksa OS, arsitektur prosesor (`x86_64` atau `ARM`), CPU, RAM, Swap, ruang disk, keberadaan Docker Engine + Compose v2, status port `80/tcp`, `1812/udp`, `1813/udp`, `8080/tcp`, dan kondisi jaringan host (VPS IP Dedicated, Cloud VPC/1:1 NAT, VPS NAT terbatas, atau Perangkat Lokal LAN). Jika RAM di bawah 2 GB, installer menyarankan Mode Ringan beserta pembuatan swap 2 GB.
 
 ![Installer Langkah 1 Pemeriksaan Hardware](docs/images/02-wizard-step1-hardware.png)
 
 ### Langkah 2/5: Pilih Mode Deployment & Paket Layanan
 
-Di tahap ini Anda memilih cara server akan diakses (default otomatis disesuaikan dengan hasil deteksi Langkah 1):
+Pilih mode sesuai hasil deteksi jaringan:
 
-1. **Perangkat Lokal LAN (STB / Mini PC / VM Lokal)**: diakses lewat IP LAN, dengan RADIUS siap pakai via jaringan lokal.
-2. **VPS IP Dedicated + Domain HTTPS**: untuk server ber-IP publik dedicated dengan domain (Cloudflare DNS atau DNS langsung). Caddy menerbitkan SSL secara otomatis.
-3. **Cloudflare Tunnel (Perangkat Lokal atau VPS under NAT)**: untuk perangkat lokal maupun VPS NAT tanpa IP publik dedicated, tetap dapat diakses lewat domain Cloudflare dengan opsi RADIUS via LAN.
+1. **Perangkat Lokal LAN**: untuk STB, Mini PC, atau VM lokal (bukan VPS cloud).
+2. **VPS IP Dedicated + Domain HTTPS**: untuk VPS ber-IP publik dedicated termasuk cloud 1:1 NAT (AWS, GCP, Alibaba, Tencent) dengan SSL otomatis dari Caddy.
+3. **Cloudflare Tunnel**: untuk server lokal atau VPS NAT dengan jatah port terbatas.
 4. **Perangkat Lokal + WireGuard Relay**: untuk meneruskan trafik dari server lokal melalui VPS relay.
 
-Setelah memilih mode jaringan, pilih paket layanan (**Mode Ringan/Lite 1 GB** atau **Mode Full**).
+Setelah itu pilih paket **Mode Full** (Billing + FreeRADIUS + TR-069 RustACS + WAHA) atau **Mode Ringan** (Billing + Voucher Hotspot + FreeRADIUS).
 
 ![Installer Langkah 2 Pilih Mode Deployment](docs/images/03-wizard-step2-mode.png)
 
-### Langkah 3/5 & 4/5: Kredensial Otomatis & Konfigurasi Layanan
+### Langkah 3/5 & 4/5: Kredensial Otomatis, Jaringan & Firewall
 
-- Pada **Langkah 3/5**, nama aplikasi (`SentraACS`), zona waktu (`Asia/Jakarta`), username (`admin`), email (`admin@sentraacs.local`), dan password Superadmin dibuat otomatis secara aman tanpa perlu input manual.
-- Pada **Langkah 4/5**, tentukan domain (bila mode VPS HTTPS) atau IP LAN dan alamat bind FreeRADIUS (`RADIUS_BIND_IP=0.0.0.0` agar RADIUS via LAN langsung aktif). RADIUS Secret juga dibuat otomatis secara acak. Jika memilih **Mode Full**, Anda dapat memilih mengaktifkan layanan tambahan **GenieACS TR-069** dan **WAHA (WhatsApp)**. Server VPN tidak diaktifkan saat instalasi dan dapat dinyalakan mandiri nanti melalui menu web **Server & Engine**.
+- **Langkah 3/5**: installer membuat akun Superadmin awal (`admin`) dengan password acak 14 karakter serta seluruh secret `.env` unik (`chmod 600`). Saat instalasi ulang dengan volume database lama, password role PostgreSQL otomatis disinkronkan dengan `.env`.
+- **Langkah 4/5**: masukkan domain aplikasi (untuk mode VPS HTTPS) atau konfirmasi IP LAN. Pada mode VPS HTTPS, installer menyiapkan `NBI_DOMAIN=nbi.<root>` dan `REMOTE_PROXY_DOMAIN=<root>` untuk skema 1 Wildcard DNS `*`. Bila UFW diaktifkan, installer otomatis mendeteksi port SSH custom yang sedang aktif agar akses SSH Anda tidak terkunci.
 
 ### Langkah 5/5: Eksekusi & Ringkasan Selesai
 
-Installer akan menulis file `/opt/sentraacs/.env`, menarik image terbaru, menjalankan migrasi database PostgreSQL, lalu memasang perintah global `sentra`.
-
-Begitu semua container berstatus sehat (`healthy`), layar akhir menampilkan alamat login dashboard serta username dan password Superadmin yang dibuat otomatis.
+Installer menarik pre-built image, menyiapkan database PostgreSQL, menjalankan container, menunggu API sehat (`/api/v1/health`), dan memasang perintah global `sentra`. Setelah selesai, layar akhir menampilkan URL login beserta username dan password acak.
 
 ![Installer Langkah 5 Selesai](docs/images/04-wizard-step5-selesai.png)
 
 ---
 
-## Langkah Pertama Setelah Terpasang
+## Langkah Awal Sampai Siap Operasional
 
-### 1. Buka Dashboard Web
-
-Akses alamat yang ditampilkan installer melalui browser (misalnya `https://billing.isp-anda.id` atau `http://192.168.1.10`), lalu login menggunakan username (`admin`) dan password acak yang ditampilkan di akhir instalasi.
-
-Jika lupa atau ingin mengganti password Superadmin nanti, jalankan `sudo sentra` lalu pilih menu `(5)`.
+1. **Login Dashboard & Aktivasi Lisensi di Portal XBill**: buka URL dashboard yang tampil di akhir instalasi, masuk dengan kredensial `admin` dari installer, lalu buka **Pengaturan Sistem > Lisensi & Update**. Lakukan pendaftaran dan aktivasi lisensi melalui portal [https://xbill.my.id](https://xbill.my.id).
+2. **Identitas ISP, Cabang/POP & Kebijakan Billing**: unggah logo dan nama usaha di **Pengaturan Sistem > Umum & Akses** (otomatis dipakai di dashboard, invoice, halaman isolir, dan captive portal). Tambahkan POP di **Cabang / POP**, lalu pilih siklus tagihan di **Pengaturan Sistem > Billing & Pembayaran** (Prabayar Renewable 30 hari atau Pascabayar Fixed, termasuk batas auto-nonaktif akun menunggak).
+3. **VPN Server & Router NAS MikroTik**: aktifkan WireGuard, OpenVPN, atau Accel-PPP (SSTP/L2TP) lewat **Pengaturan Sistem > Server & Backup** atau `sudo sentra` menu `(8)`. Tambahkan router di **Router & NAS**, lalu salin **Script MikroTik** ke Terminal Winbox.
+4. **ACS Engine RustACS & Remote Web UI Wildcard**: buka **Pengaturan Sistem > Server & Backup > ACS Engine**, masukkan Cloudflare API Token (izin `Zone:DNS:Edit` dan `Zone:Zone:Read`), lalu klik tombol buat record otomatis bila `*` Awan Abu belum tersedia. Aktifkan Gateway NBI dan Remote Web UI ONT.
+5. **Paket, Pelanggan, Payment Gateway, Captive Portal & Notifikasi**: buat paket PPPoE/Hotspot, hubungkan Payment Gateway di **Pengaturan Sistem > Billing & Pembayaran > Payment Gateway** (mendukung indikator QR e-Voucher per vendor), pilih 1 dari 4 desain di **Hotspot & Voucher > Captive Portal** beserta 4 gaya cetak voucher, dan tautkan WhatsApp WAHA di **Pengaturan Sistem > Integrasi & Layanan**.
 
 ![Tampilan Dashboard Web SentraACS](docs/images/06-dashboard-web.png)
 
-### 2. Hubungkan MikroTik & Aktifkan VPN dari Dashboard
+Rincian setiap langkah beserta panduan Cloudflare API Token, tabel port Cloud Firewall, dan contoh pengaturan ada di [docs/PANDUAN_INSTALASI.md](docs/PANDUAN_INSTALASI.md).
 
-Seluruh integrasi MikroTik dan server VPN dikelola langsung dari dalam web dashboard:
-- **VPN Server (WireGuard / OpenVPN / SSTP / L2TP)**: buka menu **Server & Engine** di dashboard web (atau `sudo sentra`) untuk mengaktifkan jenis VPN yang Anda butuhkan.
-- **Router / NAS MikroTik**: tambahkan NAS di menu **Router & NAS**, lalu gunakan tombol **Script MikroTik** untuk menyalin konfigurasi otomatis (RADIUS, API, SNMP, Isolir, dan VPN sesuai jenis yang Anda aktifkan) ke Terminal Winbox.
+---
 
-Dari dashboard, Anda juga bisa langsung mengatur paket PPPoE/Hotspot, penagihan, notifikasi (WhatsApp WAHA, Email SMTP, Telegram Bot, Push FCM), serta Live Chat CS.
+## Mengelola Server (`sudo sentra`)
 
-
-## Mengelola Server Sehari-hari (`sentra` CLI)
-
-Kalian tidak perlu menghafal perintah `docker compose` yang panjang. Kapan saja ingin cek up atau maintenance server, ketik:
+Untuk perawatan harian tanpa menghafal perintah panjang Docker Compose, jalankan:
 
 ```bash
 sudo sentra
@@ -102,42 +106,51 @@ sudo sentra
 
 ![Menu Panel Kontrol CLI sentra](docs/images/05-sentra-cli-menu.png)
 
-Menu yang paling sering dipakai dalam operasional harian:
+Daftar menu yang tersedia di `sentra-cli.sh`:
 
-- **`(1)`–`(3)` Restart / Stop / Start**: menyalakan ulang atau menghentikan seluruh container SentraACS dengan aman.
-- **`(4)` Update ke versi terbaru**: menarik image terbaru dari registry dan menjalankan ulang aplikasi tanpa menghapus data pelanggan.
-- **`(5)`–`(7)` Akun & Akses**: ganti password atau username Superadmin bila lupa, atau buka blokir jika login sempat terkena batas percobaan.
-- **`(8)` Lihat log layanan**: memeriksa log error aplikasi, FreeRADIUS, Caddy, atau WAHA secara langsung.
-- **`(9)`–`(13)` Jaringan & Layanan**: ubah domain/IP LAN, ubah port web HTTP, ganti RADIUS Secret, pindah mode deployment, atau menyalakan/mematikan modul TR-069, WAHA, dan VPN.
-- **`(14)`–`(16)` Info & Perawatan**: lihat ringkasan kredensial & snippet MikroTik, jalankan backup database manual, atau bersihkan cache image Docker lama agar disk tidak penuh.
-- **`(99)` Uninstall**: menghapus instalasi SentraACS secara menyeluruh (dilengkapi tawaran backup terakhir dan konfirmasi ketik `HAPUS-SENTRAACS`).
+- **`(1)` Restart semua layanan**: menyalakan ulang seluruh container SentraACS.
+- **`(2)` Stop semua layanan**: menghentikan sementara stack container.
+- **`(3)` Start semua layanan**: menjalankan kembali layanan yang berhenti.
+- **`(4)` Update ke versi terbaru**: menarik konfigurasi deploy dan image terbaru (`sentraacs-app`, `rustacs`, `freeradius`) tanpa menghapus data pelanggan.
+- **`(5)` Reset password Superadmin**: mengganti password Superadmin dan membuka kunci batas percobaan login.
+- **`(6)` Ganti username Superadmin**: memperbarui username akun Superadmin di database dan `.env`.
+- **`(7)` Domain, Mode & Port Web**: mengubah domain, IP bind RADIUS, mode deployment, atau port HTTP Web.
+- **`(8)` Layanan Opsional (TR069/WA/VPN)**: mengaktifkan atau mematikan RustACS TR-069, WAHA, WireGuard, OpenVPN, dan Accel-PPP (SSTP/L2TP), sekaligus memperbarui aturan port UFW bila aktif.
+- **`(9)` Info Akses & Log Layanan**: menampilkan ringkasan akses/MikroTik dan 50 baris log terakhir per container.
+- **`(10)` Backup DB & Cache Docker**: membuat cadangan database PostgreSQL dan membersihkan cache image Docker lama.
+- **`(99)` Uninstall SentraACS (Hapus)**: menghapus instalasi dengan opsi backup akhir dan konfirmasi ketik `HAPUS-SENTRAACS`.
+- **`(0)` Keluar**: menutup menu CLI.
 
 ---
 
 ## Menjalankan Profil Docker Compose Secara Manual
 
-Jika Anda lebih nyaman mengatur container langsung dari `/opt/sentraacs`, berikut kombinasi profil utamanya:
+Jika ingin mengelola container langsung dari `/opt/sentraacs`, gunakan kombinasi profil sesuai kebutuhan:
 
-- **Lokal LAN (Mode Ringan/Lite 1 GB: Billing + Hotspot + FreeRADIUS)**:
+- **Lokal LAN (Mode Ringan 1 GB: Billing + Hotspot + FreeRADIUS)**:
   ```bash
   cd /opt/sentraacs
   docker compose --env-file .env --profile local-lan --profile radius up -d
   ```
-- **VPS Publik (Mode Full: Billing + FreeRADIUS + TR-069 + WAHA)**:
+- **VPS Publik (Mode Full: Billing + FreeRADIUS + RustACS + WAHA)**:
   ```bash
   cd /opt/sentraacs
   docker compose --env-file .env --profile public-vps --profile radius --profile tr069 --profile waha up -d
   ```
-- **Server Lokal di Belakang NAT**: ganti `--profile local-lan` menjadi `--profile local-cloudflare` (Cloudflare Tunnel) atau `--profile local-relay` (WireGuard Relay).
+- **Tambahkan Engine VPN opsional**: tambahkan salah satu atau lebih dari `--profile vpn-wireguard`, `--profile vpn-openvpn`, `--profile vpn-accel`.
+- **Server lokal di balik NAT**: ganti `--profile local-lan` menjadi `--profile local-cloudflare` atau `--profile local-relay`.
 
 ---
 
-## Catatan Keamanan & Troubleshooting Singkat
+## Keamanan & Troubleshooting Singkat
 
-- **Port database tertutup**: PostgreSQL (`5432`), MongoDB (`27017`), GenieACS NBI (`7557`), WAHA (`3000`), dan API aplikasi (`8080`) tidak pernah diekspos ke host.
-- **Port 80/443 bentrok saat instalasi**: hentikan web server lama seperti `nginx` atau `apache2` (`sudo systemctl disable --now nginx`), atau ubah port web lewat menu `(10)` pada `sudo sentra`.
-- **Firewall (UFW / Cloud Firewall)**: jika UFW aktif, buka port `80/tcp`, `443/tcp` (bila HTTPS), serta `1812/udp` dan `1813/udp` (sebaiknya dibatasi hanya dari IP MikroTik/subnet VPN Anda). Untuk TR-069, buka `7547/tcp` hanya untuk subnet ONT/management.
-- **SSL belum terbit pada mode VPS**: pastikan DNS A record domain sudah mengarah ke IP VPS dan proxy orange-cloud Cloudflare dimatikan sementara saat penerbitan pertama, lalu cek log Caddy lewat menu `(8)` di `sudo sentra`.
+- **Database dan API internal tertutup**: PostgreSQL (`5432`), RustACS NBI (`7557`), WAHA (`3000`), API inti (`8080`), dan Docker Socket Proxy (`2375`) tidak pernah diekspos ke host.
+- **Port 80/443 bentrok**: hentikan web server lama seperti `nginx` atau `apache2` (`sudo systemctl disable --now nginx`), atau ubah port HTTP lewat `sudo sentra` menu `(7)` opsi `3`.
+- **Redirect loop Cloudflare**: untuk domain panel yang memakai proxy awan oranye Cloudflare, wajib set **SSL/TLS** ke **Full (Strict)**. Untuk record wildcard `*`, wajib set ke **DNS Only (Awan Abu)**.
+- **VPN SSTP/L2TP atau RADIUS tidak tersambung di VPS Cloud**: pastikan port `1812/udp`, `1813/udp`, `3799/udp`, `8443/tcp`, `1701/udp`, `1194/tcp`, `51820/udp`, dan `8758/tcp` (opsional NBI) juga dibuka di Security Group/Firewall panel penyedia VPS.
+- **Lupa password Superadmin**: jalankan `sudo sentra` lalu pilih menu `(5)`.
+- **Bentrok subnet VPN NAS dan Docker**: seluruh jaringan internal Docker memakai blok `172.29.20.0/22` (dan pool isolir memakai `172.31.0.0/16`). Hindari memasukkan subnet yang beririsan dengan kedua blok tersebut pada routed subnet NAS.
 
+---
 
-## NB. Kalau bingung / butuh bantuan instalasi bisa gunakan fitur LiveChat pada https://xbill.my.id.
+NB. Kalau bingung / butuh bantuan instalasi bisa gunakan fitur LiveChat pada https://xbill.my.id.

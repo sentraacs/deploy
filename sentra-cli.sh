@@ -170,7 +170,7 @@ derive_root_domain() {
   fi
   if [[ ${n} -gt ${min_root} ]]; then
     case "${parts[0]}" in
-      erp|billing|panel|app|acs|admin|dashboard|portal|noc)
+      erp|billing|panel|app|acs|admin|dashboard|portal|noc|bss|isp|manage|crm|my|srv)
         echo "${parts[*]:1}"
         return
         ;;
@@ -211,7 +211,103 @@ compose_file_args() {
   if [[ ",${deploy_mode}," == *",local-lan,"* && -f "${ROOT_DIR}/docker-compose.lan-cwmp.yml" ]]; then
     args+=(-f "${ROOT_DIR}/docker-compose.lan-cwmp.yml")
   fi
+  if [[ -f "${ROOT_DIR}/docker-compose.override.yml" ]]; then
+    args+=(-f "${ROOT_DIR}/docker-compose.override.yml")
+  fi
   echo "${args[*]}"
+}
+
+append_profile_once_str() {
+  local prof_str_val="$1"
+  local profile_name="$2"
+  if [[ " ${prof_str_val} " != *"--profile ${profile_name} "* ]]; then
+    prof_str_val="${prof_str_val} --profile ${profile_name}"
+  fi
+  echo "${prof_str_val}"
+}
+
+migrate_legacy_docker_networks_if_needed() {
+  local file_str prof_str project=""
+  file_str="$(compose_file_args)"
+  prof_str="$(build_profile_args)"
+  project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' sentraacs-app 2>/dev/null || true)"
+  if [[ -z "${project}" ]]; then
+    project="$(basename "${ROOT_DIR}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  fi
+
+  local specs=(
+    "sentra_edge:172.29.21.0/24"
+    "sentra_internal:172.29.22.0/24"
+    "sentra_acs_access:172.29.20.0/24"
+  )
+  local mismatched=()
+  local spec suffix want_sub net_name cur_sub
+  for spec in "${specs[@]}"; do
+    suffix="${spec%%:*}"
+    want_sub="${spec#*:}"
+    net_name="${project}_${suffix}"
+    if ! docker network inspect "${net_name}" >/dev/null 2>&1; then
+      continue
+    fi
+    cur_sub="$(docker network inspect "${net_name}" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null | tr -d '[:space:]')"
+    if [[ -n "${cur_sub}" && "${cur_sub}" != "${want_sub}" ]]; then
+      mismatched+=("${net_name}")
+    fi
+  done
+
+  if [[ "${#mismatched[@]}" -eq 0 ]]; then
+    return 0
+  fi
+
+  local deploy_mode
+  deploy_mode="$(get_env_val "DEPLOY_PROFILE" "local-lan")"
+  docker inspect sentraacs-freeradius >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "radius")"
+  docker inspect rustacs >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "tr069")"
+  docker inspect sentraacs-waha >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "waha")"
+  docker inspect sentraacs-accel-ppp >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "vpn-accel")"
+  docker inspect sentraacs-openvpn >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "vpn-openvpn")"
+  docker inspect sentraacs-wireguard >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "vpn-wireguard")"
+  docker inspect sentraacs-cloudflared >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "local-cloudflare")"
+  docker inspect sentraacs-relay-wg >/dev/null 2>&1 && prof_str="$(append_profile_once_str "${prof_str}" "local-relay")"
+  if docker inspect sentraacs-caddy >/dev/null 2>&1; then
+    if [[ ",${deploy_mode}," == *",local-lan,"* ]]; then
+      prof_str="$(append_profile_once_str "${prof_str}" "local-lan")"
+    else
+      prof_str="$(append_profile_once_str "${prof_str}" "public-vps")"
+    fi
+  fi
+
+  local ext_links=()
+  local cname
+  for net_name in "${mismatched[@]}"; do
+    while IFS= read -r cname; do
+      [[ -z "${cname}" ]] && continue
+      if [[ ! "${cname}" =~ ^(sentraacs-|rustacs$) ]]; then
+        ext_links+=("${net_name}|${cname}")
+        docker network disconnect "${net_name}" "${cname}" >/dev/null 2>&1 || true
+      fi
+    done < <(docker network inspect "${net_name}" --format '{{range .Containers}}{{.Name}}{{"\n"}}{{end}}' 2>/dev/null || true)
+  done
+
+  echo -e "  ${YELLOW}[MIGRASI]${NC} Memigrasikan subnet network Docker lama (${mismatched[*]}) tanpa menghapus volume..."
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} stop >/dev/null || return 1
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} rm -f >/dev/null || return 1
+  for net_name in "${mismatched[@]}"; do
+    docker network rm "${net_name}" >/dev/null || return 1
+  done
+  # shellcheck disable=SC2086
+  docker compose ${file_str} --env-file "${ENV_FILE}" ${prof_str} up -d >/dev/null || return 1
+
+  local entry
+  for entry in "${ext_links[@]:-}"; do
+    [[ -z "${entry}" ]] && continue
+    net_name="${entry%%|*}"
+    cname="${entry#*|}"
+    docker network connect "${net_name}" "${cname}" >/dev/null 2>&1 || true
+  done
+  return 0
 }
 
 dc_cmd() {
@@ -347,11 +443,7 @@ apply_domain_subdomains_hint() {
   cur_nbi="$(get_env_val "NBI_DOMAIN" "")"
   cur_rem="$(get_env_val "REMOTE_PROXY_DOMAIN" "")"
   [[ -z "${cur_nbi}" ]] && set_env_val "NBI_DOMAIN" "nbi.${root_dom}"
-  if [[ "${mode}" == *"local-cloudflare"* ]]; then
-    [[ -z "${cur_rem}" || "${cur_rem}" == "remote.${root_dom}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "${root_dom}"
-  else
-    [[ -z "${cur_rem}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "remote.${root_dom}"
-  fi
+  [[ -z "${cur_rem}" || "${cur_rem}" == "remote.${root_dom}" ]] && set_env_val "REMOTE_PROXY_DOMAIN" "${root_dom}"
 }
 
 ensure_public_vps_ufw() {
@@ -425,7 +517,7 @@ action_domain_mode_port() {
       run_with_spinner "Menerapkan perubahan domain & layanan..." dc_cmd up -d --no-deps --force-recreate ${services}
       if [[ "${new_dom}" != ":80" && -n "${new_dom}" ]]; then
         echo -e "${GREEN}[OK] Domain aktif diperbarui menjadi: https://${new_dom}${NC}"
-        echo -e "${DIM}Atur subdomain NBI Gateway & Remote Web UI langsung lewat Web Dashboard -> Pengaturan -> Server GenieACS.${NC}"
+        echo -e "${DIM}Atur subdomain NBI Gateway & Remote Web UI langsung lewat Web Dashboard -> Pengaturan Sistem -> Server & Backup -> ACS Engine.${NC}"
       fi
       ;;
     2)
@@ -605,9 +697,17 @@ action_update_system() {
       fi
     ' _ "${ROOT_DIR}" || true
   fi
+  if docker inspect sentraacs-accel-ppp >/dev/null 2>&1 || [[ ",${extra}," == *",vpn-accel,"* ]]; then
+    pull_list+=("accel-ppp")
+  fi
+  if docker inspect sentraacs-openvpn >/dev/null 2>&1 || [[ ",${extra}," == *",vpn-openvpn,"* ]]; then
+    pull_list+=("openvpn")
+  fi
+
   set_env_val "SENTRAACS_VERSION" "latest"
   mkdir -p "${ROOT_DIR}/caddy-sites" "${ROOT_DIR}/updater"
   run_with_spinner "Mengunduh image terbaru SentraACS (${pull_list[*]})..." dc_cmd pull --ignore-buildable "${pull_list[@]}"
+  migrate_legacy_docker_networks_if_needed || { echo -e "${RED}[ERROR] Gagal migrasi subnet network Docker.${NC}"; return 1; }
   run_with_spinner "Menerapkan pembaruan container..." dc_cmd up -d --remove-orphans
 }
 
